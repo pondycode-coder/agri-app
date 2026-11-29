@@ -9,7 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/context/I18nProvider';
 import { dbStore } from '@/services/store';
-import { Worker } from '@/types/database';
+import { FarmTask, Worker } from '@/types/database';
+import { formatFCFA } from '@/types/database';
+import { workerTotalReceived } from '@/lib/workerPay';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -29,6 +31,7 @@ export default function Workers() {
   const { toast } = useToast();
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [farms, setFarms] = useState<ReturnType<typeof dbStore.getFarms>>([]);
+  const [tasks, setTasks] = useState<FarmTask[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Worker | null>(null);
   const [form, setForm] = useState({ farm_id: '', name: '', role: 'field_worker' as Worker['role'], phone_number: '', is_active: true });
@@ -43,6 +46,7 @@ export default function Workers() {
     const refresh = () => {
       setWorkers(dbStore.getWorkers());
       setFarms(dbStore.getFarms());
+      setTasks(dbStore.getTasks());
     };
     const unsub = dbStore.subscribe(refresh);
     refresh();
@@ -169,6 +173,10 @@ export default function Workers() {
                         <span className={w.is_active ? 'text-emerald-700 font-medium' : 'text-slate-400'}>{w.is_active ? t('workers.active') : t('workers.inactive')}</span>
                         <span>{w.total_tasks_completed} tâches terminées</span>
                       </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500">{t('workers.totalReceived')}</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{formatFCFA(workerTotalReceived(tasks, w.id))}</span>
+                      </div>
                       <p className="text-sm text-slate-500">{w.phone_number || '—'}</p>
                     </CardContent>
                   </Card>
@@ -183,6 +191,7 @@ export default function Workers() {
                   <TableHead>{t('workers.role')}</TableHead>
                   <TableHead>{t('workers.phone')}</TableHead>
                   <TableHead>{t('workers.tasksCompleted')}</TableHead>
+                  <TableHead>{t('workers.totalReceived')}</TableHead>
                   <TableHead>{t('workers.status')}</TableHead>
                   <TableHead className="text-right">{t('common.actions')}</TableHead>
                 </TableRow>
@@ -196,6 +205,7 @@ export default function Workers() {
                     <TableCell><Badge variant="secondary">{roleLabels[w.role] || w.role}</Badge></TableCell>
                     <TableCell>{w.phone_number}</TableCell>
                     <TableCell>{w.total_tasks_completed}</TableCell>
+                    <TableCell className="font-semibold">{formatFCFA(workerTotalReceived(tasks, w.id))}</TableCell>
                     <TableCell><Badge className={w.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}>{w.is_active ? t('workers.active') : t('workers.inactive')}</Badge></TableCell>
                     <TableCell className="text-right space-x-2">
                       <Switch
@@ -235,6 +245,9 @@ export default function Workers() {
                     <Badge variant="secondary">{roleLabels[w.role] || w.role}</Badge>
                     <span>{w.total_tasks_completed} tâches terminées</span>
                   </div>
+                  <p className="text-xs text-slate-500 pt-1">
+                    {t('workers.totalReceived')} : <span className="font-semibold text-slate-700 dark:text-slate-200">{formatFCFA(workerTotalReceived(tasks, w.id))}</span>
+                  </p>
                 </MobileListItem>
               ))}
             </MobileListContainer>
