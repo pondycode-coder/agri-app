@@ -33,10 +33,22 @@ import {
   Pie,
   Cell,
 } from 'recharts';
+import { Carousel, CarouselContent, CarouselItem, CarouselPrevious, CarouselNext } from '@/components/ui/carousel';
+import type { Worker } from '@/types/database';
+
+/** Label a `YYYY-MM` month key as a readable localized month + year. */
+const formatMonthLabel = (yearMonth: string, localeTag: string): string => {
+  const [year, month] = yearMonth.split('-').map(Number);
+  return new Date(year, (month || 1) - 1, 1).toLocaleDateString(localeTag, { month: 'long', year: 'numeric' });
+};
+
+/** How many workers to show per slide in the paginated worker-force carousel. */
+const WORKERS_PER_SLIDE = 5;
 
 export default function Dashboard() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [, setTick] = useState(0);
+  const localeTag = locale === 'en' ? 'en-US' : 'fr-FR';
 
   const roleLabels: Record<string, string> = {
     field_worker: 'Ouvrier', agronomist: 'Agronome', machine_operator: 'Conducteur', supervisor: 'Chef d\'équipe',
@@ -92,13 +104,29 @@ export default function Dashboard() {
 
   const recentTasks = [...tasks].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
-  // Financial Chart Data
-  const chartData = [
-    { name: 'Novembre', Recettes: 4800000, Dépenses: 350000 },
-    { name: 'Décembre', Recettes: 1200000, Dépenses: 250000 },
-    { name: 'Janvier', Recettes: 800000, Dépenses: 180000 },
-    { name: 'Février', Recettes: 2550000, Dépenses: 532500 },
-  ];
+  // Paginated worker force: chunk workers into horizontal slides of WORKERS_PER_SLIDE rows.
+  const workerSlides: Worker[][] = [];
+  for (let i = 0; i < workers.length; i += WORKERS_PER_SLIDE) {
+    workerSlides.push(workers.slice(i, i + WORKERS_PER_SLIDE));
+  }
+
+  // Monthly Financial Summary — actual income vs expense per month from real records.
+  const chartData = (() => {
+    const byMonth = new Map<string, { Recettes: number; Dépenses: number }>();
+    for (const f of financials) {
+      if (!f.date) continue;
+      const key = f.date.slice(0, 7); // YYYY-MM
+      if (!/^\d{4}-\d{2}$/.test(key)) continue;
+      const bucket = byMonth.get(key) ?? { Recettes: 0, Dépenses: 0 };
+      if (f.type === 'income') bucket.Recettes += f.amount;
+      else if (f.type === 'expense') bucket.Dépenses += f.amount;
+      // investments are not part of the monthly revenue/expense chart
+      byMonth.set(key, bucket);
+    }
+    return [...byMonth.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, amounts]) => ({ name: formatMonthLabel(key, localeTag), ...amounts }));
+  })();
 
   // Pie Chart for Crop Breakdown
   const cropDistribution = [
@@ -455,55 +483,46 @@ export default function Dashboard() {
               {workers.length === 0 ? (
                 <p className="text-sm text-slate-500 py-4 text-center">Aucun ouvrier enregistré.</p>
               ) : (
-                <>
-                  <div className="hidden md:block overflow-x-auto">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Nom</TableHead>
-                          <TableHead>Rôle</TableHead>
-                          <TableHead>Téléphone</TableHead>
-                          <TableHead>Tâches</TableHead>
-                          <TableHead>Statut</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {workers.map((w) => (
-                          <TableRow key={w.id}>
-                            <TableCell className="font-medium text-slate-800 dark:text-slate-200">{w.name}</TableCell>
-                            <TableCell>
-                              <Badge variant="secondary">{roleLabels[w.role] || w.role}</Badge>
-                            </TableCell>
-                            <TableCell className="text-slate-500">{w.phone_number}</TableCell>
-                            <TableCell className="text-slate-500">{w.total_tasks_completed}</TableCell>
-                            <TableCell>
-                              <Badge className={w.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}>
-                                {w.is_active ? 'Actif' : 'Inactif'}
-                              </Badge>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                  <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                    {workers.map((w) => (
-                      <div key={w.id} className="flex items-center justify-between gap-3 py-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{w.name}</p>
-                          <p className="text-xs text-slate-500 truncate">{w.phone_number || '—'}</p>
-                          <div className="flex items-center gap-1.5 pt-0.5">
-                            <Badge variant="secondary">{roleLabels[w.role] || w.role}</Badge>
-                            <Badge className={w.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}>
-                              {w.is_active ? 'Actif' : 'Inactif'}
-                            </Badge>
-                          </div>
+                <Carousel orientation="horizontal" className="w-full px-10">
+                  <CarouselContent>
+                    {workerSlides.map((slide, slideIndex) => (
+                      <CarouselItem key={slideIndex} className="basis-full">
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Nom</TableHead>
+                                <TableHead>Rôle</TableHead>
+                                <TableHead>Téléphone</TableHead>
+                                <TableHead>Tâches</TableHead>
+                                <TableHead>Statut</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {slide.map((w) => (
+                                <TableRow key={w.id}>
+                                  <TableCell className="font-medium text-slate-800 dark:text-slate-200">{w.name}</TableCell>
+                                  <TableCell>
+                                    <Badge variant="secondary">{roleLabels[w.role] || w.role}</Badge>
+                                  </TableCell>
+                                  <TableCell className="text-slate-500">{w.phone_number}</TableCell>
+                                  <TableCell className="text-slate-500">{w.total_tasks_completed}</TableCell>
+                                  <TableCell>
+                                    <Badge className={w.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}>
+                                      {w.is_active ? 'Actif' : 'Inactif'}
+                                    </Badge>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
                         </div>
-                        <span className="text-xs font-semibold text-slate-500">{w.total_tasks_completed} tâches</span>
-                      </div>
+                      </CarouselItem>
                     ))}
-                  </div>
-                </>
+                  </CarouselContent>
+                  <CarouselPrevious className="left-0" />
+                  <CarouselNext className="right-0" />
+                </Carousel>
               )}
             </CardContent>
           </Card>
