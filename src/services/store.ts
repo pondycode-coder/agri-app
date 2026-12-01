@@ -312,49 +312,81 @@ class LocalDatabaseStore {
   }
 
   private syncCropRevenueLinks() {
-    const byCycle = new Map<string, { farm_id: string; revenue: number; latestDate: string }>();
+    const todayIso = () => new Date().toISOString().split('T')[0];
+    const nowIso = () => new Date().toISOString();
+    const qualifying = new Set<string>();
+    const desired = new Map<string, FinancialRecord>();
+    const createdAtById = new Map<string, string>();
+    for (const f of this.financials) if (f.id && f.created_at) createdAtById.set(f.id, f.created_at);
+
     for (const c of this.cropCycles) {
       const plot = this.plots.find((p) => p.id === c.plot_id);
       if (!plot) continue;
       const hs = this.harvests.filter((h) => h.crop_cycle_id === c.id);
-      const revenue = hs.length > 0
-        ? hs.reduce((s, h) => s + (h.revenue_fcfa || 0), 0)
-        : (c.revenue_fcfa || 0);
-      if (revenue <= 0) continue;
-      const latestDate = hs.map((h) => h.harvest_date).sort().at(-1) || c.actual_harvest_date || c.expected_harvest_date || new Date().toISOString().split('T')[0];
-      byCycle.set(c.id, { farm_id: plot.farm_id, revenue, latestDate });
-    }
-    this.financials = this.financials.filter((f) => !(f.crop_cycle_id) || byCycle.has(f.crop_cycle_id));
-    for (const [cycleId, { farm_id, revenue, latestDate }] of byCycle) {
-      const existing = this.financials.find((f) => f.crop_cycle_id === cycleId && f.category === 'Vente Récolte');
-      if (existing) {
-        this.financials = this.financials.map((f) =>
-          f.id === existing.id ? { ...f, amount: revenue, date: latestDate, farm_id, updated_at: new Date().toISOString() } : f
-        );
-      } else {
-        const dup = this.financials.find((f) => !f.crop_cycle_id && f.farm_id === farm_id && f.category === 'Vente Récolte' && f.amount === revenue);
-        if (dup) {
-          this.financials = this.financials.map((f) =>
-            f.id === dup.id ? { ...f, crop_cycle_id: cycleId, amount: revenue, date: latestDate, updated_at: new Date().toISOString() } : f
-          );
-        } else {
-          this.financials.push({
-            id: crypto.randomUUID(),
+      const cropName = c.crop_name || 'Cycle';
+      if (hs.length > 0) {
+        // One income record per harvest batch, so every harvest date shows in Financials.
+        if (hs.reduce((sum, h) => sum + (h.revenue_fcfa || 0), 0) <= 0) continue;
+        qualifying.add(c.id);
+        for (const h of hs) {
+          if ((h.revenue_fcfa || 0) <= 0) continue;
+          const id = `harvest-${h.id}`;
+          desired.set(id, {
+            id,
             type: 'income',
-            amount: revenue,
+            amount: h.revenue_fcfa || 0,
             currency: 'XAF',
-            date: latestDate,
-            description: `Récolte — ${this.cropCycles.find((c) => c.id === cycleId)?.crop_name || 'Cycle'}`,
+            date: h.harvest_date || c.actual_harvest_date || c.expected_harvest_date || todayIso(),
+            description: `Récolte — ${cropName}`,
             category: 'Vente Récolte',
-            farm_id,
-            crop_cycle_id: cycleId,
+            farm_id: plot.farm_id,
+            crop_cycle_id: c.id,
             payment_method: 'cash',
             related_contact_id: null,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
+            created_at: createdAtById.get(id) ?? nowIso(),
+            updated_at: nowIso(),
           });
         }
+      } else if ((c.revenue_fcfa || 0) > 0) {
+        qualifying.add(c.id);
+        const id = `cycle-${c.id}`;
+        desired.set(id, {
+          id,
+          type: 'income',
+          amount: c.revenue_fcfa || 0,
+          currency: 'XAF',
+          date: c.actual_harvest_date || c.expected_harvest_date || todayIso(),
+          description: `Récolte — ${cropName}`,
+          category: 'Vente Récolte',
+          farm_id: plot.farm_id,
+          crop_cycle_id: c.id,
+          payment_method: 'cash',
+          related_contact_id: null,
+          created_at: createdAtById.get(id) ?? nowIso(),
+          updated_at: nowIso(),
+        });
       }
+    }
+
+    // Keep everything except auto harvest-income records (rebuilt below) and
+    // records linked to crop cycles that no longer qualify.
+    const kept: FinancialRecord[] = [];
+    const removedAutoIds: string[] = [];
+    for (const f of this.financials) {
+      if (f.category === 'Vente Récolte' && f.crop_cycle_id) {
+        removedAutoIds.push(f.id);
+        continue;
+      }
+      if (f.crop_cycle_id && !qualifying.has(f.crop_cycle_id)) continue;
+      kept.push(f);
+    }
+
+    this.financials = [...kept, ...desired.values()];
+
+    // Mirror removals to the cloud (pushAllToRemote only upserts).
+    for (const id of removedAutoIds) {
+      if (desired.has(id)) continue; // re-emitted with the same id
+      this.queueRemote(() => this.deleteRemote('financial_records', id));
     }
   }
 
