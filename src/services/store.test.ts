@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { dbStore } from "@/services/store";
 import { SupabaseBackend, EntityKey } from "@/lib/supabaseBackend";
+import { isUuid, stableUuid } from "@/lib/uuid";
 
 beforeEach(() => {
   dbStore.resetToDefaults();
@@ -522,5 +523,78 @@ describe("LocalDatabaseStore - remote sync", () => {
     const financialsAt = backend.upserts.findIndex((u) => u.table === "financial_records");
     expect(farmTasksAt).toBeGreaterThanOrEqual(0);
     expect(financialsAt).toBeGreaterThan(farmTasksAt);
+  });
+});
+
+describe("LocalDatabaseStore - harvest revenue sync", () => {
+  afterEach(() => {
+    dbStore.attachRemote(null);
+  });
+
+  it("keys auto harvest revenue records with valid, deterministic UUIDs", () => {
+    dbStore.hydrateLocal();
+    const first = dbStore
+      .getFinancials()
+      .filter((f) => f.category === "Vente Récolte" && f.crop_cycle_id)
+      .map((f) => f.id)
+      .sort();
+
+    expect(first.length).toBeGreaterThan(0);
+    for (const id of first) expect(isUuid(id)).toBe(true);
+    expect(first).toContain(stableUuid("harvest", "harvest-1"));
+
+    dbStore.hydrateLocal();
+    const second = dbStore
+      .getFinancials()
+      .filter((f) => f.category === "Vente Récolte" && f.crop_cycle_id)
+      .map((f) => f.id)
+      .sort();
+    expect(second).toEqual(first);
+  });
+
+  it("re-keys legacy non-UUID harvest revenue ids before pushing", async () => {
+    dbStore.hydrateLocal();
+    const legacyId = "harvest-harvest-1";
+    const legacyRecord = {
+      id: legacyId,
+      type: "income" as const,
+      amount: 675000,
+      currency: "XAF" as const,
+      date: "2025-02-12",
+      description: "Récolte — Cacao",
+      category: "Vente Récolte",
+      farm_id: "farm-1",
+      crop_cycle_id: "crop-2",
+      payment_method: "cash" as const,
+      related_contact_id: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    localStorage.setItem(
+      "agri_financials",
+      JSON.stringify([...dbStore.getFinancials(), legacyRecord]),
+    );
+    // Load the legacy row into memory; the next sync must drop the malformed
+    // id and re-key the harvest revenue to a deterministic UUID.
+    dbStore.hydrateLocal();
+
+    expect(dbStore.getFinancials().some((f) => f.id === legacyId)).toBe(false);
+    const autoIds = dbStore
+      .getFinancials()
+      .filter((f) => f.category === "Vente Récolte" && f.crop_cycle_id)
+      .map((f) => f.id);
+    expect(autoIds.length).toBeGreaterThan(0);
+    for (const id of autoIds) expect(isUuid(id)).toBe(true);
+
+    const backend = new FakeBackend("farm-1");
+    dbStore.attachRemote(backend);
+    await flush();
+
+    const pushedIds = backend.upserts
+      .filter((u) => u.table === "financial_records")
+      .flatMap((u) => u.rows.map((r) => r.id));
+    expect(pushedIds.length).toBeGreaterThan(0);
+    expect(pushedIds).not.toContain(legacyId);
+    for (const id of pushedIds) expect(isUuid(id)).toBe(true);
   });
 });

@@ -27,6 +27,7 @@ import {
 } from './mockData';
 import { SupabaseBackend, EntityKey } from '../lib/supabaseBackend';
 import { BackupData, buildBackup } from '../lib/backup';
+import { isUuid, stableUuid } from '../lib/uuid';
 
 type Listener = () => void;
 
@@ -160,8 +161,18 @@ class LocalDatabaseStore {
       // them (legacy orphans are pruned on hydration; this guards pushes).
       const taskIds = new Set(this.tasks.map((t) => t.id));
       toSend = filtered.filter((r) => {
-        const taskId = (r as Record<string, unknown>).task_id;
-        return !taskId || taskIds.has(String(taskId));
+        const row = r as Record<string, unknown>;
+        const taskId = row.task_id;
+        if (taskId && !taskIds.has(String(taskId))) return false;
+        // `financial_records.id` is a uuid column: a single malformed id would
+        // reject the whole batch. Auto records are re-keyed to deterministic
+        // UUIDs before pushing; anything else that is still malformed (legacy
+        // local rows) is skipped with a warning instead of breaking sync.
+        if (!isUuid(row.id)) {
+          console.warn(`[store] skipping financial record with non-UUID id ${String(row.id)}`);
+          return false;
+        }
+        return true;
       });
     }
     if (toSend.length === 0) return null;
@@ -207,6 +218,10 @@ class LocalDatabaseStore {
     this.queueRemote(async () => {
       this.setSyncing(true);
       try {
+        // Re-key auto harvest-revenue records to deterministic UUIDs before
+        // pushing. Legacy local caches still hold `harvest-<uuid>` ids, which
+        // the uuid-typed `financial_records.id` column would reject.
+        this.syncCropRevenueLinks();
         // Upserts run sequentially in foreign-key dependency order so child
         // rows never race ahead of the parents they reference (farm_tasks →
         // financial_records, plots → crop_cycles → harvests).
@@ -330,7 +345,10 @@ class LocalDatabaseStore {
         qualifying.add(c.id);
         for (const h of hs) {
           if ((h.revenue_fcfa || 0) <= 0) continue;
-          const id = `harvest-${h.id}`;
+          // Deterministic UUID: `financial_records.id` is a uuid column, and
+          // the old `harvest-<id>` string was rejected by Postgres.
+          const legacyId = `harvest-${h.id}`;
+          const id = stableUuid('harvest', h.id);
           desired.set(id, {
             id,
             type: 'income',
@@ -343,13 +361,14 @@ class LocalDatabaseStore {
             crop_cycle_id: c.id,
             payment_method: 'cash',
             related_contact_id: null,
-            created_at: createdAtById.get(id) ?? nowIso(),
+            created_at: createdAtById.get(id) ?? createdAtById.get(legacyId) ?? nowIso(),
             updated_at: nowIso(),
           });
         }
       } else if ((c.revenue_fcfa || 0) > 0) {
         qualifying.add(c.id);
-        const id = `cycle-${c.id}`;
+        const legacyId = `cycle-${c.id}`;
+        const id = stableUuid('cycle', c.id);
         desired.set(id, {
           id,
           type: 'income',
@@ -362,7 +381,7 @@ class LocalDatabaseStore {
           crop_cycle_id: c.id,
           payment_method: 'cash',
           related_contact_id: null,
-          created_at: createdAtById.get(id) ?? nowIso(),
+          created_at: createdAtById.get(id) ?? createdAtById.get(legacyId) ?? nowIso(),
           updated_at: nowIso(),
         });
       }
@@ -386,6 +405,9 @@ class LocalDatabaseStore {
     // Mirror removals to the cloud (pushAllToRemote only upserts).
     for (const id of removedAutoIds) {
       if (desired.has(id)) continue; // re-emitted with the same id
+      // Legacy `harvest-<id>` / `cycle-<id>` keys can never exist in the
+      // uuid-typed column, so deleting them would only raise a SQL error.
+      if (!isUuid(id)) continue;
       this.queueRemote(() => this.deleteRemote('financial_records', id));
     }
   }

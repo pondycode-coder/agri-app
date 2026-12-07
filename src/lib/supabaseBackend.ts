@@ -1,5 +1,6 @@
 import { Farm, Profile, AdminFarm, AdminUser, AdminStats, AuthEvent, AppRole, UserFarmMembership, RolePermission } from '../types/database';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { isUuid } from './uuid';
 
 export type EntityKey =
   | 'farms'
@@ -71,7 +72,18 @@ export class SupabaseBackend {
   // --- writes -----------------------------------------------------------
   public async upsert(table: EntityKey, rows: Record<string, unknown>[]): Promise<{ ok: boolean; error?: string }> {
     if (!this.isActive() || rows.length === 0) return { ok: true };
-    const { error } = await supabase.from(table).upsert(rows as never);
+    // Every mirrored table has a uuid primary key. A single malformed id would
+    // make Postgres reject the whole batch ("invalid input syntax for type
+    // uuid"), so drop those rows instead of breaking sync for everything.
+    const validRows = rows.filter((row) => {
+      const id = row.id;
+      if (id === undefined || id === null) return true;
+      if (isUuid(id)) return true;
+      console.warn(`[supabase] skipping ${table} row with non-UUID id ${String(id)}`);
+      return false;
+    });
+    if (validRows.length === 0) return { ok: true };
+    const { error } = await supabase.from(table).upsert(validRows as never);
     if (error) {
       console.error(`[supabase] upsert ${table}:`, error.message);
       return { ok: false, error: error.message };
@@ -81,6 +93,12 @@ export class SupabaseBackend {
 
   public async remove(table: EntityKey, id: string): Promise<{ ok: boolean; error?: string }> {
     if (!this.isActive()) return { ok: true };
+    // A uuid column can never contain a non-UUID literal, so sending one only
+    // raises a SQL error. Treat it as already absent.
+    if (!isUuid(id)) {
+      console.warn(`[supabase] skipping delete of ${table} with non-UUID id ${id}`);
+      return { ok: true };
+    }
     const { error } = await supabase.from(table).delete().eq('id', id);
     if (error) {
       console.error(`[supabase] delete ${table}:`, error.message);
