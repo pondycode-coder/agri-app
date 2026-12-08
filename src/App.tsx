@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -9,22 +10,29 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import NotFound from "./pages/NotFound";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
-import Dashboard from "./pages/Dashboard";
-import Farms from "./pages/Farms";
-import Plots from "./pages/Plots";
-import CropCycles from "./pages/CropCycles";
-import Inventory from "./pages/Inventory";
-import Workers from "./pages/Workers";
-import Tasks from "./pages/Tasks";
-import Financials from "./pages/Financials";
-import Contacts from "./pages/Contacts";
-import Investments from "./pages/Investments";
-import Profile from "./pages/Profile";
-import BackupRestore from "./pages/BackupRestore";
-import SaasAdmin from "./pages/SaasAdmin";
-import HelpPage from "./pages/HelpPage";
+// Protected pages are code-split: each loads on first navigation.
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Farms = lazy(() => import("./pages/Farms"));
+const Plots = lazy(() => import("./pages/Plots"));
+const CropCycles = lazy(() => import("./pages/CropCycles"));
+const Inventory = lazy(() => import("./pages/Inventory"));
+const Workers = lazy(() => import("./pages/Workers"));
+const Tasks = lazy(() => import("./pages/Tasks"));
+const Financials = lazy(() => import("./pages/Financials"));
+const Contacts = lazy(() => import("./pages/Contacts"));
+const Investments = lazy(() => import("./pages/Investments"));
+const Profile = lazy(() => import("./pages/Profile"));
+const BackupRestore = lazy(() => import("./pages/BackupRestore"));
+const SaasAdmin = lazy(() => import("./pages/SaasAdmin"));
+const HelpPage = lazy(() => import("./pages/HelpPage"));
 import { useAuth } from "./context/AuthProvider";
 import { RoleGuard } from "./components/RoleGuard";
+
+const PageFallback = () => (
+  <div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500">
+    Chargement…
+  </div>
+);
 
 // Private route component
 const PrivateRoute = ({ children }: { children: React.ReactElement }) => {
@@ -44,6 +52,7 @@ const App = () => (
         <Sonner />
         <BrowserRouter>
           <ErrorBoundary>
+          <Suspense fallback={<PageFallback />}>
           <Routes>
             {/* Public routes */}
             <Route path="/login" element={<Login />} />
@@ -75,6 +84,7 @@ const App = () => (
             {/* Catch-all for 404 */}
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
           </ErrorBoundary>
         </BrowserRouter>
       </TooltipProvider>

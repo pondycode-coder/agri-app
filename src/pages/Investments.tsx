@@ -16,8 +16,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { TrendingUp, Plus, Pencil, Trash2 } from 'lucide-react';
+import { TrendingUp, Plus, Pencil, Trash2, Search, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
+import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 
@@ -43,10 +45,27 @@ export default function Investments() {
     description: '', expected_return: 0, return_date: '', status: 'active' as Investment['status'],
   });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | Investment['status']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
-  const cp = clampPage(page, investments.length);
-  const paginatedInvestments = investments.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
+
+  const filteredInvestments = investments.filter((inv) => {
+    const q = search.trim().toLowerCase();
+    const matchesSearch = !q
+      || inv.name.toLowerCase().includes(q)
+      || (inv.description || '').toLowerCase().includes(q);
+    const matchesStatus = statusFilter === 'all' || inv.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  useEffect(() => { setPage(1); }, [search, statusFilter]);
+
+  const filtersActive = !!search.trim() || statusFilter !== 'all';
+  const clearFilters = () => { setSearch(''); setStatusFilter('all'); };
+
+  const cp = clampPage(page, filteredInvestments.length);
+  const paginatedInvestments = filteredInvestments.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
   useEffect(() => {
     const unsub = dbStore.subscribe(() => setTick((p) => p + 1));
@@ -79,10 +98,20 @@ export default function Investments() {
   };
 
   const doDelete = (id: string) => {
+    const snapshot = investments.find((inv) => inv.id === id);
     dbStore.deleteInvestment(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreInvestment(snapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingInvestment = investments.find((inv) => inv.id === deleteId);
 
   const statusLabel = (s: string) => {
     const map: Record<string, string> = { active: t('investments.statusActive'), matured: t('investments.statusMatured'), cancelled: t('investments.statusCancelled') };
@@ -98,26 +127,51 @@ export default function Investments() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex justify-end px-4 pt-3">
-              <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 pt-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Input placeholder={t('common.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label={t('common.searchPlaceholder')} />
+              </div>
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+                <SelectTrigger className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t('common.filterAll')}</SelectItem>
+                  {(['active', 'matured', 'cancelled'] as const).map((s) => (
+                    <SelectItem key={s} value={s}>{statusLabel(s)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
+              <div className="flex justify-end">
+                <ViewToggle mode={viewMode} onChange={setViewMode} />
+              </div>
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedInvestments.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('investments.addInvestment')}</Button>
+                    )}
+                  </p>
                 ) : paginatedInvestments.map((inv) => (
                   <Card key={inv.id} className="py-3">
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{inv.name}</p>
                         <div className="flex items-center gap-1 shrink-0">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(inv)}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(inv)}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => setDeleteId(inv.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(inv.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingInvestment ? <> «{deletingInvestment.name}» — {formatFCFA(deletingInvestment.amount)}.</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -150,7 +204,7 @@ export default function Investments() {
               </TableHeader>
               <TableBody>
                 {paginatedInvestments.length === 0 ? (
-                  <TableRow><TableCell colSpan={7} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={7} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('investments.addInvestment')}</Button>}</span></TableCell></TableRow>
                 ) : paginatedInvestments.map((inv) => (
                   <TableRow key={inv.id}>
                     <TableCell className="font-medium">{inv.name}</TableCell>
@@ -160,13 +214,13 @@ export default function Investments() {
                     <TableCell>{inv.expected_return ? formatFCFA(inv.expected_return) : '—'}</TableCell>
                     <TableCell><Badge className={statusColors[inv.status] || ''}>{statusLabel(inv.status)}</Badge></TableCell>
                     <TableCell className="text-right space-x-2">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(inv)}><Pencil className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(inv)}><Pencil className="h-4 w-4" /></Button>
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
-                          <Button variant="ghost" size="icon" onClick={() => setDeleteId(inv.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(inv.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
-                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingInvestment ? <> «{deletingInvestment.name}» — {formatFCFA(deletingInvestment.amount)}.</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                           <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
@@ -179,7 +233,7 @@ export default function Investments() {
             )}
             <MobileListContainer>
               {paginatedInvestments.map((inv) => (
-                <MobileListItem key={inv.id} onEdit={() => openEdit(inv)} onDelete={() => doDelete(inv.id)}>
+                <MobileListItem key={inv.id} onEdit={() => openEdit(inv)} onDelete={() => doDelete(inv.id)} deleteConfirmLabel={inv.name}>
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{inv.name}</p>
                     <span className="shrink-0 text-sm font-semibold text-slate-800 dark:text-slate-200">{formatFCFA(inv.amount)}</span>
@@ -193,8 +247,8 @@ export default function Investments() {
                 </MobileListItem>
               ))}
             </MobileListContainer>
-            {paginatedInvestments.length === 0 && <MobileEmptyState message={t('common.noData')} />}
-            <Pagination total={investments.length} page={cp} onPageChange={setPage} />
+            {paginatedInvestments.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('investments.addInvestment')}</Button>} />}
+            <Pagination total={filteredInvestments.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
 
@@ -218,11 +272,11 @@ export default function Investments() {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
-                <div><Label>{t('investments.amount')}</Label><Input type="number" min={0} value={form.amount} onChange={(e) => setForm({ ...form, amount: parseInt(e.target.value) || 0 })} /></div>
+                <div><Label>{t('investments.amount')}</Label><FormattedAmountInput value={form.amount} onChange={(v) => setForm({ ...form, amount: v })} /></div>
                 <div><Label>{t('investments.date')}</Label><Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></div>
               </div>
               <div className="grid grid-cols-2 gap-4">
-                <div><Label>{t('investments.expectedReturn')}</Label><Input type="number" min={0} value={form.expected_return} onChange={(e) => setForm({ ...form, expected_return: parseInt(e.target.value) || 0 })} /></div>
+                <div><Label>{t('investments.expectedReturn')}</Label><FormattedAmountInput value={Number(form.expected_return) || 0} onChange={(v) => setForm({ ...form, expected_return: v })} /></div>
                 <div><Label>{t('investments.returnDate')}</Label><Input type="date" value={form.return_date} onChange={(e) => setForm({ ...form, return_date: e.target.value })} /></div>
               </div>
               <div><Label>{t('common.details')}</Label><Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>

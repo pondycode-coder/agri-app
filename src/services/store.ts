@@ -26,10 +26,19 @@ import {
   INITIAL_INVESTMENTS,
 } from './mockData';
 import { SupabaseBackend, EntityKey } from '../lib/supabaseBackend';
-import { BackupData, buildBackup } from '../lib/backup';
+import { BackupData, buildBackup, isBackupData } from '../lib/backup';
 import { isUuid, stableUuid } from '../lib/uuid';
 
 type Listener = () => void;
+
+/** One entry of the local activity (audit) log. */
+export interface ActivityEntry {
+  ts: string;
+  action: 'created' | 'updated' | 'deleted';
+  entity: string;
+  id: string;
+  label: string;
+}
 
 class LocalDatabaseStore {
   private listeners: Set<Listener> = new Set();
@@ -58,6 +67,163 @@ class LocalDatabaseStore {
   /** ISO timestamp of the last fully successful push (null before first sync). */
   private _lastSyncedAt: string | null = null;
   public get lastSyncedAt(): string | null { return this._lastSyncedAt; }
+
+  /** Number of queued/running remote tasks (deletes + full-table pushes). */
+  private _pendingSyncCount = 0;
+  public get pendingSyncCount(): number { return this._pendingSyncCount; }
+
+  /** Serialized record snapshot used to diff activity-log changes in saveAll(). */
+  private activityBaseline = new Map<string, string>();
+
+  /** True between attachRemote() and the first hydrateFromRemote() for it. */
+  private awaitingFirstHydrate = false;
+  /** Set when saveAll() runs while awaitingFirstHydrate (edit made post-attach). */
+  private editedWhileAwaitingHydrate = false;
+
+  /** Recent local activity (audit trail), newest first. */
+  public getActivityLog(): ActivityEntry[] {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('agri_activity_log') || '[]');
+      return Array.isArray(parsed) ? (parsed as ActivityEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private snapshotRecords(): Map<string, string> {
+    const map = new Map<string, string>();
+    const add = (entity: string, rows: Array<Record<string, unknown>>) => {
+      for (const row of rows) {
+        if (row.id) map.set(`${entity}:${String(row.id)}`, JSON.stringify(row));
+      }
+    };
+    const asRows = <T,>(rows: T[]) => rows as unknown as Array<Record<string, unknown>>;
+    add('farms', asRows(this.farms));
+    add('plots', asRows(this.plots));
+    add('crop_cycles', asRows(this.cropCycles));
+    add('harvests', asRows(this.harvests));
+    add('contacts', asRows(this.contacts));
+    add('inventory', asRows(this.inventory));
+    add('workers', asRows(this.workers));
+    add('tasks', asRows(this.tasks));
+    add('financials', asRows(this.financials));
+    add('investments', asRows(this.investments));
+    return map;
+  }
+
+  private snapshotBaseline() {
+    this.activityBaseline = this.snapshotRecords();
+  }
+
+  private logActivityDiffs() {
+    const current = this.snapshotRecords();
+    const now = new Date().toISOString();
+    const labelFor = (key: string, json: string): string => {
+      try {
+        const rec = JSON.parse(json) as Record<string, unknown>;
+        const value = rec.name || rec.title || rec.description || rec.crop_name;
+        if (typeof value === 'string' && value) return value;
+      } catch {
+        /* fall through to id */
+      }
+      return key.slice(key.indexOf(':') + 1).slice(0, 8);
+    };
+    const fresh: ActivityEntry[] = [];
+    current.forEach((json, key) => {
+      const sep = key.indexOf(':');
+      const entity = key.slice(0, sep);
+      const id = key.slice(sep + 1);
+      const prev = this.activityBaseline.get(key);
+      if (prev === undefined) {
+        fresh.push({ ts: now, action: 'created', entity, id, label: labelFor(key, json) });
+      } else if (prev !== json) {
+        fresh.push({ ts: now, action: 'updated', entity, id, label: labelFor(key, json) });
+      }
+    });
+    this.activityBaseline.forEach((json, key) => {
+      if (!current.has(key)) {
+        const sep = key.indexOf(':');
+        fresh.push({
+          ts: now,
+          action: 'deleted',
+          entity: key.slice(0, sep),
+          id: key.slice(sep + 1),
+          label: labelFor(key, json),
+        });
+      }
+    });
+    this.activityBaseline = current;
+    if (fresh.length > 0) {
+      try {
+        const log = [...fresh, ...this.getActivityLog()].slice(0, 200);
+        localStorage.setItem('agri_activity_log', JSON.stringify(log));
+      } catch {
+        /* storage unavailable — activity log is best-effort */
+      }
+    }
+  }
+
+  /** Daily automatic backup (last 7 kept) stored in localStorage. */
+  private maybeDailyAutoBackup() {
+    const PREFIX = 'agri_auto_backup_';
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const key = `${PREFIX}${today}`;
+      if (localStorage.getItem(key)) return;
+      const snapshot = buildBackup({
+        profiles: this.profiles,
+        farms: this.farms,
+        plots: this.plots,
+        crop_cycles: this.cropCycles,
+        harvests: this.harvests,
+        contacts: this.contacts,
+        inventory: this.inventory,
+        workers: this.workers,
+        tasks: this.tasks,
+        financials: this.financials,
+        investments: this.investments,
+      });
+      localStorage.setItem(key, JSON.stringify(snapshot));
+      const keys = Object.keys(localStorage)
+        .filter((k) => k.startsWith(PREFIX))
+        .sort()
+        .reverse();
+      keys.slice(7).forEach((k) => localStorage.removeItem(k));
+    } catch {
+      /* quota exceeded or storage unavailable — skip silently */
+    }
+  }
+
+  /** List daily automatic backups (newest first). */
+  public listAutoBackups(): Array<{ key: string; exportedAt: string }> {
+    const PREFIX = 'agri_auto_backup_';
+    try {
+      return Object.keys(localStorage)
+        .filter((k) => k.startsWith(PREFIX))
+        .sort()
+        .reverse()
+        .map((key) => {
+          let exportedAt = '';
+          try {
+            exportedAt = (JSON.parse(localStorage.getItem(key) || '{}') as { exported_at?: string }).exported_at || '';
+          } catch {
+            exportedAt = '';
+          }
+          return { key, exportedAt: exportedAt || key.slice(PREFIX.length) };
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  public getAutoBackup(key: string): BackupData | null {
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem(key) || 'null');
+      return isBackupData(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
 
   /** Browser connectivity flag (initialised at module load). */
   private _isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
@@ -121,6 +287,8 @@ class LocalDatabaseStore {
 
   public attachRemote(backend: SupabaseBackend | null) {
     this.remote = backend;
+    this.awaitingFirstHydrate = Boolean(backend);
+    this.editedWhileAwaitingHydrate = false;
     if (backend) void this.pushAllToRemote();
   }
 
@@ -133,6 +301,8 @@ class LocalDatabaseStore {
    * thrown error is surfaced through lastSyncError so the UI can react.
    */
   private queueRemote(task: () => Promise<string | null | void>) {
+    this._pendingSyncCount += 1;
+    this.notify();
     this.remoteQueue = this.remoteQueue
       .then(() => task())
       .then((err) => {
@@ -141,6 +311,10 @@ class LocalDatabaseStore {
       .catch((e) => {
         console.error(e);
         this.setSyncError(`Échec de synchronisation — ${(e as Error).message || 'erreur inconnue'}`);
+      })
+      .then(() => {
+        this._pendingSyncCount = Math.max(0, this._pendingSyncCount - 1);
+        this.notify();
       });
   }
 
@@ -267,6 +441,10 @@ class LocalDatabaseStore {
   public async hydrateFromRemote(farmId: string) {
     if (!this.remote?.isConfigured()) return;
     this.remote.farmId = farmId;
+    // Capture before any await: edits made after attach but before this
+    // hydration must not be clobbered by the fetched snapshot (merge below).
+    // The attach-time push alone does not count — that is not an offline edit.
+    const hadPendingSync = this.editedWhileAwaitingHydrate;
     let loaded: {
       farms: Farm[]; plots: Plot[]; cropCycles: CropCycle[]; harvests: Harvest[];
       contacts: Contact[]; inventory: InventoryItem[]; workers: Worker[];
@@ -292,18 +470,55 @@ class LocalDatabaseStore {
       this.setSyncError(`Échec de synchronisation — ${(e as Error).message || 'fetch failed'}`);
       return;
     }
-    this.farms = loaded.farms;
-    this.plots = loaded.plots;
-    this.cropCycles = loaded.cropCycles;
-    this.harvests = loaded.harvests;
-    this.contacts = loaded.contacts;
-    this.inventory = loaded.inventory;
-    this.workers = loaded.workers;
-    this.tasks = loaded.tasks;
-    this.financials = loaded.financials;
-    this.investments = loaded.investments;
+    if (hadPendingSync) {
+      // Offline edits exist that the server has not seen yet: merge by id,
+      // keeping the newer updated_at per record (local wins when newer).
+      // Local-only rows are kept only for this farm so other tenants' cached
+      // rows are not pushed into this farm.
+      const mergeByUpdatedAt = <T extends { id: string; updated_at?: string }>(remote: T[], local: T[]): T[] => {
+        const byId = new Map<string, T>(remote.map((r) => [r.id, r]));
+        for (const row of local) {
+          const existing = byId.get(row.id);
+          if (!existing || (row.updated_at || '') > (existing.updated_at || '')) byId.set(row.id, row);
+        }
+        return [...byId.values()];
+      };
+      const belongsToFarm = (row: { farm_id?: string | null }) => !row.farm_id || row.farm_id === farmId;
+      const tenantPlotIds = new Set([
+        ...loaded.plots.map((p) => p.id),
+        ...this.plots.filter((p) => p.farm_id === farmId).map((p) => p.id),
+      ]);
+      const tenantCycleIds = new Set([
+        ...loaded.cropCycles.map((c) => c.id),
+        ...this.cropCycles.filter((c) => tenantPlotIds.has(c.plot_id)).map((c) => c.id),
+      ]);
+      this.farms = mergeByUpdatedAt(loaded.farms, this.farms.filter((f) => f.id === farmId));
+      this.plots = mergeByUpdatedAt(loaded.plots, this.plots.filter((p) => p.farm_id === farmId));
+      this.cropCycles = mergeByUpdatedAt(loaded.cropCycles, this.cropCycles.filter((c) => tenantPlotIds.has(c.plot_id)));
+      this.harvests = mergeByUpdatedAt(loaded.harvests, this.harvests.filter((h) => tenantCycleIds.has(h.crop_cycle_id)));
+      this.contacts = mergeByUpdatedAt(loaded.contacts, this.contacts.filter(belongsToFarm));
+      this.inventory = mergeByUpdatedAt(loaded.inventory, this.inventory.filter(belongsToFarm));
+      this.workers = mergeByUpdatedAt(loaded.workers, this.workers.filter(belongsToFarm));
+      this.tasks = mergeByUpdatedAt(loaded.tasks, this.tasks.filter(belongsToFarm));
+      this.financials = mergeByUpdatedAt(loaded.financials, this.financials.filter(belongsToFarm));
+      this.investments = mergeByUpdatedAt(loaded.investments, this.investments.filter(belongsToFarm));
+    } else {
+      this.farms = loaded.farms;
+      this.plots = loaded.plots;
+      this.cropCycles = loaded.cropCycles;
+      this.harvests = loaded.harvests;
+      this.contacts = loaded.contacts;
+      this.inventory = loaded.inventory;
+      this.workers = loaded.workers;
+      this.tasks = loaded.tasks;
+      this.financials = loaded.financials;
+      this.investments = loaded.investments;
+    }
     this.pruneOrphanFinancials();
     this.syncCropRevenueLinks();
+    this.snapshotBaseline();
+    this.awaitingFirstHydrate = false;
+    this.editedWhileAwaitingHydrate = false;
     this.saveAll();
   }
 
@@ -482,6 +697,7 @@ class LocalDatabaseStore {
       console.error('Failed to parse AgriApp local storage', e);
       this.resetToDefaults();
     }
+    this.snapshotBaseline();
   }
 
   public resetToDefaults() {
@@ -496,10 +712,13 @@ class LocalDatabaseStore {
     this.tasks = [...INITIAL_TASKS];
     this.financials = [...INITIAL_FINANCIALS];
     this.investments = [...INITIAL_INVESTMENTS];
+    this.snapshotBaseline();
     this.saveAll();
   }
 
   private saveAll() {
+    if (this.awaitingFirstHydrate) this.editedWhileAwaitingHydrate = true;
+    this.logActivityDiffs();
     localStorage.setItem('agri_farms', JSON.stringify(this.farms));
     localStorage.setItem('agri_profiles', JSON.stringify(this.profiles));
     localStorage.setItem('agri_plots', JSON.stringify(this.plots));
@@ -511,6 +730,7 @@ class LocalDatabaseStore {
     localStorage.setItem('agri_tasks', JSON.stringify(this.tasks));
     localStorage.setItem('agri_financials', JSON.stringify(this.financials));
     localStorage.setItem('agri_investments', JSON.stringify(this.investments));
+    this.maybeDailyAutoBackup();
     this.notify();
     this.pushAllToRemote();
   }
@@ -1091,6 +1311,65 @@ class LocalDatabaseStore {
     this.queueRemote(() => this.deleteRemote('financial_records', id));
   }
 
+  // --- RESTORE (undo helpers) --------------------------------------------
+  // Re-insert a previously deleted record (snapshot taken before deletion).
+  // Idempotent: a record whose id is already present is left untouched.
+  // saveAll() re-pushes the row, and because remote tasks run on a serial
+  // queue the re-upsert lands after the delete queued by the removal.
+
+  public restoreFinancialRecord(rec: FinancialRecord) {
+    if (!this.financials.some((f) => f.id === rec.id)) this.financials.push({ ...rec });
+    this.saveAll();
+  }
+
+  public restoreWorker(worker: Worker) {
+    if (!this.workers.some((w) => w.id === worker.id)) this.workers.push({ ...worker });
+    this.saveAll();
+  }
+
+  public restoreContact(contact: Contact) {
+    if (!this.contacts.some((c) => c.id === contact.id)) this.contacts.push({ ...contact });
+    this.saveAll();
+  }
+
+  public restoreInventoryItem(item: InventoryItem) {
+    if (!this.inventory.some((i) => i.id === item.id)) this.inventory.push({ ...item });
+    this.saveAll();
+  }
+
+  public restoreInvestment(inv: Investment) {
+    if (!this.investments.some((i) => i.id === inv.id)) this.investments.push({ ...inv });
+    this.saveAll();
+  }
+
+  public restorePlot(plot: Plot) {
+    if (!this.plots.some((p) => p.id === plot.id)) this.plots.push({ ...plot });
+    this.saveAll();
+  }
+
+  public restoreTask(task: FarmTask, linkedFinancials: FinancialRecord[] = []) {
+    if (!this.tasks.some((t) => t.id === task.id)) this.tasks.push({ ...task });
+    for (const f of linkedFinancials) {
+      if (!this.financials.some((x) => x.id === f.id)) this.financials.push({ ...f });
+    }
+    this.saveAll();
+  }
+
+  public restoreHarvest(harvest: Harvest) {
+    if (!this.harvests.some((h) => h.id === harvest.id)) this.harvests.push({ ...harvest });
+    this.syncCropRevenueLinks();
+    this.saveAll();
+  }
+
+  public restoreCropCycle(cycle: CropCycle, harvests: Harvest[] = []) {
+    if (!this.cropCycles.some((c) => c.id === cycle.id)) this.cropCycles.push({ ...cycle });
+    for (const h of harvests) {
+      if (!this.harvests.some((x) => x.id === h.id)) this.harvests.push({ ...h });
+    }
+    this.syncCropRevenueLinks();
+    this.saveAll();
+  }
+
   // --- INVESTMENTS ---
   public getInvestments(): Investment[] { return [...this.investments]; }
   public saveInvestment(invstData: Partial<Investment> & { id?: string }): Investment {
@@ -1156,6 +1435,7 @@ class LocalDatabaseStore {
     this.tasks = [...backup.data.tasks];
     this.financials = [...backup.data.financials];
     this.investments = [...backup.data.investments];
+    this.snapshotBaseline();
     // saveAll() persists to localStorage and pushes the restored rows to
     // Supabase when a remote backend is attached.
     this.saveAll();

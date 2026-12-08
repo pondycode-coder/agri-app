@@ -15,8 +15,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { Package, Plus, Pencil, Trash2, AlertTriangle, Search } from 'lucide-react';
+import { Package, Plus, Pencil, Trash2, AlertTriangle, Search, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
+import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 
@@ -33,6 +35,7 @@ export default function Inventory() {
   const [editing, setEditing] = useState<InventoryItem | null>(null);
   const [form, setForm] = useState({ farm_id: '', name: '', category: 'input' as InventoryItem['category'], quantity: 0, unit: 'sacs', price_per_unit: 0 });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [errors, setErrors] = useState<{ name?: string; farm_id?: string }>({});
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | InventoryItem['category']>('all');
   const [page, setPage] = useState(1);
@@ -59,23 +62,32 @@ export default function Inventory() {
     setPage(1);
   }, [search, categoryFilter]);
 
+  const filtersActive = !!search.trim() || categoryFilter !== 'all';
+  const clearFilters = () => { setSearch(''); setCategoryFilter('all'); };
+
   const cp = clampPage(page, filteredItems.length);
   const paginatedItems = filteredItems.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
   const openCreate = () => {
     setEditing(null);
+    setErrors({});
     setForm({ farm_id: farms[0]?.id || '', name: '', category: 'input', quantity: 0, unit: 'sacs', price_per_unit: 0 });
     setDialogOpen(true);
   };
 
   const openEdit = (item: InventoryItem) => {
     setEditing(item);
+    setErrors({});
     setForm({ farm_id: item.farm_id, name: item.name, category: item.category, quantity: item.quantity, unit: item.unit, price_per_unit: item.price_per_unit });
     setDialogOpen(true);
   };
 
   const handleSave = () => {
-    if (!form.farm_id) return;
+    const nextErrors: typeof errors = {};
+    if (!form.name.trim()) nextErrors.name = t('common.fieldRequired');
+    if (!form.farm_id) nextErrors.farm_id = t('common.fieldRequired');
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
     dbStore.saveInventoryItem({ ...form, id: editing?.id });
     setDialogOpen(false);
     toast({ title: editing ? t('common.successUpdated') : t('common.successCreated') });
@@ -86,10 +98,20 @@ export default function Inventory() {
   };
 
   const doDelete = (id: string) => {
+    const snapshot = items.find((i) => i.id === id);
     dbStore.deleteInventoryItem(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreInventoryItem(snapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingItem = items.find((i) => i.id === deleteId);
 
   return (
     <MainLayout>
@@ -127,26 +149,36 @@ export default function Inventory() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex justify-end px-4 pt-3">
+            <div className="flex items-center justify-end gap-2 px-4 pt-3">
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
               <ViewToggle mode={viewMode} onChange={setViewMode} />
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedItems.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('inventory.addItem')}</Button>
+                    )}
+                  </p>
                 ) : paginatedItems.map((item) => (
                   <Card key={item.id} className="py-3">
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{item.name}</p>
                         <div className="flex items-center gap-1 shrink-0">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(item)}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(item)}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => setDeleteId(item.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(item.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingItem ? <> «{deletingItem.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -181,7 +213,7 @@ export default function Inventory() {
               </TableHeader>
               <TableBody>
                 {paginatedItems.length === 0 ? (
-                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('inventory.addItem')}</Button>}</span></TableCell></TableRow>
                 ) : paginatedItems.map((item) => (
                   <TableRow key={item.id}>
                     <TableCell className="font-medium">{item.name}</TableCell>
@@ -190,13 +222,13 @@ export default function Inventory() {
                     <TableCell>{formatFCFA(item.price_per_unit)}</TableCell>
                     <TableCell>{formatFCFA(item.quantity * item.price_per_unit)}</TableCell>
                     <TableCell className="text-right space-x-2">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(item)}><Pencil className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(item)}><Pencil className="h-4 w-4" /></Button>
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
-                          <Button variant="ghost" size="icon" onClick={() => setDeleteId(item.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(item.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
-                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingItem ? <> «{deletingItem.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                           <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
@@ -209,7 +241,7 @@ export default function Inventory() {
             )}
             <MobileListContainer>
               {paginatedItems.map((item) => (
-                <MobileListItem key={item.id} onEdit={() => openEdit(item)} onDelete={() => doDelete(item.id)}>
+                <MobileListItem key={item.id} onEdit={() => openEdit(item)} onDelete={() => doDelete(item.id)} deleteConfirmLabel={item.name}>
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{item.name}</p>
                     <Badge variant="secondary" className="shrink-0">{catLabels[item.category] || item.category}</Badge>
@@ -228,7 +260,7 @@ export default function Inventory() {
                 </MobileListItem>
               ))}
             </MobileListContainer>
-            {paginatedItems.length === 0 && <MobileEmptyState message={t('common.noData')} />}
+            {paginatedItems.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('inventory.addItem')}</Button>} />}
             <Pagination total={filteredItems.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
@@ -237,7 +269,7 @@ export default function Inventory() {
           <DialogContent>
             <DialogHeader><DialogTitle>{editing ? t('inventory.editItem') : t('inventory.addItem')}</DialogTitle></DialogHeader>
             <div className="space-y-4">
-              <div><Label>{t('inventory.itemName')}</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+              <div><Label htmlFor="inv-name">{t('inventory.itemName')}</Label><Input id="inv-name" value={form.name} onChange={(e) => { setForm({ ...form, name: e.target.value }); setErrors((p) => ({ ...p, name: undefined })); }} aria-invalid={!!errors.name} aria-describedby={errors.name ? 'inv-name-error' : undefined} />{errors.name && <p id="inv-name-error" role="alert" className="mt-1 text-xs text-red-600">{errors.name}</p>}</div>
               <div className="grid grid-cols-2 gap-4">
                 <div><Label>{t('inventory.category')}</Label>
                   <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v as InventoryItem['category'] })}>
@@ -246,16 +278,17 @@ export default function Inventory() {
                   </Select>
                 </div>
                 <div><Label>{t('plots.farm')}</Label>
-                  <Select value={form.farm_id} onValueChange={(v) => setForm({ ...form, farm_id: v })}>
-                    <SelectTrigger><SelectValue placeholder={t('plots.farm')} /></SelectTrigger>
+                  <Select value={form.farm_id} onValueChange={(v) => { setForm({ ...form, farm_id: v }); setErrors((p) => ({ ...p, farm_id: undefined })); }}>
+                    <SelectTrigger aria-invalid={!!errors.farm_id} aria-describedby={errors.farm_id ? 'inv-farm-error' : undefined}><SelectValue placeholder={t('plots.farm')} /></SelectTrigger>
                     <SelectContent>{farms.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}</SelectContent>
                   </Select>
+                  {errors.farm_id && <p id="inv-farm-error" role="alert" className="mt-1 text-xs text-red-600">{errors.farm_id}</p>}
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-4">
                 <div><Label>{t('inventory.quantity')}</Label><Input type="number" min={0} value={form.quantity} onChange={(e) => setForm({ ...form, quantity: parseInt(e.target.value) || 0 })} /></div>
                 <div><Label>{t('inventory.unit')}</Label><Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></div>
-                <div><Label>{t('inventory.pricePerUnit')}</Label><Input type="number" min={0} value={form.price_per_unit} onChange={(e) => setForm({ ...form, price_per_unit: parseInt(e.target.value) || 0 })} /></div>
+                <div><Label>{t('inventory.pricePerUnit')}</Label><FormattedAmountInput value={form.price_per_unit} onChange={(v) => setForm({ ...form, price_per_unit: v })} /></div>
               </div>
             </div>
             <DialogFooter>

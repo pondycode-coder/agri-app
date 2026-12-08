@@ -14,7 +14,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { Tractor, Plus, Pencil, Trash2 } from 'lucide-react';
+import { Tractor, Plus, Pencil, Trash2, Search, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
@@ -28,10 +28,25 @@ export default function Farms() {
   const [editingFarm, setEditingFarm] = useState<Farm | null>(null);
   const [form, setForm] = useState({ name: '', location: '', size_in_hectares: 1, description: '' });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
-  const cp = clampPage(page, farms.length);
-  const paginatedFarms = farms.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
+
+  const filteredFarms = farms.filter((farm) => {
+    const q = search.trim().toLowerCase();
+    return !q
+      || farm.name.toLowerCase().includes(q)
+      || (farm.location || '').toLowerCase().includes(q)
+      || (farm.description || '').toLowerCase().includes(q);
+  });
+
+  useEffect(() => { setPage(1); }, [search]);
+
+  const filtersActive = !!search.trim();
+  const clearFilters = () => setSearch('');
+
+  const cp = clampPage(page, filteredFarms.length);
+  const paginatedFarms = filteredFarms.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
   useEffect(() => {
     const unsub = dbStore.subscribe(() => setTick((p) => p + 1));
@@ -73,6 +88,8 @@ export default function Farms() {
     toast({ title: t('common.successDeleted') });
   };
 
+  const deletingFarm = farms.find((f) => f.id === deleteId);
+
   return (
     <MainLayout>
       <div className="space-y-6">
@@ -85,13 +102,29 @@ export default function Farms() {
 
         <Card>
           <CardContent className="p-0 space-y-3">
-            <div className="flex justify-end px-4 pt-3">
-              <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 pt-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Input placeholder={t('common.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label={t('common.searchPlaceholder')} />
+              </div>
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
+              <div className="flex justify-end">
+                <ViewToggle mode={viewMode} onChange={setViewMode} />
+              </div>
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedFarms.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('farms.addFarm')}</Button>
+                    )}
+                  </p>
                 ) : (
                   paginatedFarms.map((farm) => (
                     <Card key={farm.id} className="py-3">
@@ -99,19 +132,19 @@ export default function Farms() {
                         <div className="flex items-start justify-between gap-2">
                           <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{farm.name}</p>
                           <div className="flex items-center gap-1 shrink-0">
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(farm)}>
+                            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(farm)}>
                               <Pencil className="h-4 w-4" />
                             </Button>
                             <AlertDialog>
                               <AlertDialogTrigger asChild>
-                                <Button variant="ghost" size="icon" onClick={() => setDeleteId(farm.id)}>
+                                <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(farm.id)}>
                                   <Trash2 className="h-4 w-4 text-red-500" />
                                 </Button>
                               </AlertDialogTrigger>
                               <AlertDialogContent>
                                 <AlertDialogHeader>
                                   <AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle>
-                                  <AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription>
+                                  <AlertDialogDescription>{t('common.areYouSure')}{deletingFarm ? <> «{deletingFarm.name}».</> : null}</AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
                                   <AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel>
@@ -146,7 +179,7 @@ export default function Farms() {
               <TableBody>
                 {paginatedFarms.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell>
+                    <TableCell colSpan={5} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('farms.addFarm')}</Button>}</span></TableCell>
                   </TableRow>
                 ) : (
                   paginatedFarms.map((farm) => (
@@ -156,19 +189,19 @@ export default function Farms() {
                       <TableCell>{farm.size_in_hectares} ha</TableCell>
                       <TableCell><Badge variant="secondary">{farm.plots}</Badge></TableCell>
                       <TableCell className="text-right space-x-2">
-                        <Button variant="ghost" size="icon" onClick={() => openEdit(farm)}>
+                        <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(farm)}>
                           <Pencil className="h-4 w-4" />
                         </Button>
                         <AlertDialog>
                           <AlertDialogTrigger asChild>
-                            <Button variant="ghost" size="icon" onClick={() => setDeleteId(farm.id)}>
+                            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(farm.id)}>
                               <Trash2 className="h-4 w-4 text-red-500" />
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle>
-                              <AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription>
+                              <AlertDialogDescription>{t('common.areYouSure')}{deletingFarm ? <> «{deletingFarm.name}».</> : null}</AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                               <AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel>
@@ -196,8 +229,8 @@ export default function Farms() {
                 </MobileListItem>
               ))}
             </MobileListContainer>
-            {paginatedFarms.length === 0 && <MobileEmptyState message={t('common.noData')} />}
-            <Pagination total={farms.length} page={cp} onPageChange={setPage} />
+            {paginatedFarms.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('farms.addFarm')}</Button>} />}
+            <Pagination total={filteredFarms.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
 

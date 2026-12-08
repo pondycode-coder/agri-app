@@ -14,8 +14,9 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { Grid as GridIcon, Plus, Pencil, Trash2 } from 'lucide-react';
+import { Grid as GridIcon, Plus, Pencil, Trash2, Search, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 
@@ -36,10 +37,29 @@ export default function Plots() {
   const [editingPlot, setEditingPlot] = useState<Plot | null>(null);
   const [form, setForm] = useState({ farm_id: '', name: '', size_in_hectares: 1, soil_type: 'Volcanique', status: 'active' as Plot['status'] });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | Plot['status']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
-  const cp = clampPage(page, plots.length);
-  const paginatedPlots = plots.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
+
+  const filteredPlots = plots.filter((plot) => {
+    const q = search.trim().toLowerCase();
+    const farmName = (farms.find((f) => f.id === plot.farm_id)?.name || '').toLowerCase();
+    const matchesSearch = !q
+      || plot.name.toLowerCase().includes(q)
+      || (plot.soil_type || '').toLowerCase().includes(q)
+      || farmName.includes(q);
+    const matchesStatus = statusFilter === 'all' || plot.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  useEffect(() => { setPage(1); }, [search, statusFilter]);
+
+  const filtersActive = !!search.trim() || statusFilter !== 'all';
+  const clearFilters = () => { setSearch(''); setStatusFilter('all'); };
+
+  const cp = clampPage(page, filteredPlots.length);
+  const paginatedPlots = filteredPlots.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
   useEffect(() => {
     const unsub = dbStore.subscribe(() => setTick((p) => p + 1));
@@ -79,10 +99,20 @@ export default function Plots() {
   };
 
   const doDelete = (id: string) => {
+    const snapshot = plots.find((p) => p.id === id);
     dbStore.deletePlot(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restorePlot(snapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingPlot = plots.find((p) => p.id === deleteId);
 
   const getFarmName = (farmId: string) => farms.find((f) => f.id === farmId)?.name || '—';
 
@@ -103,13 +133,38 @@ export default function Plots() {
 
         <Card>
           <CardContent className="p-0 space-y-3">
-            <div className="flex justify-end px-4 pt-3">
-              <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 pt-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Input placeholder={t('common.searchPlaceholder')} value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label={t('common.searchPlaceholder')} />
+              </div>
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+                <SelectTrigger className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t('common.filterAll')}</SelectItem>
+                  {(['active', 'fallow', 'preparing', 'inactive'] as const).map((s) => (
+                    <SelectItem key={s} value={s}>{statusLabel(s)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
+              <div className="flex justify-end">
+                <ViewToggle mode={viewMode} onChange={setViewMode} />
+              </div>
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedPlots.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('plots.addPlot')}</Button>
+                    )}
+                  </p>
                 ) : (
                   paginatedPlots.map((plot) => (
                     <Card key={plot.id} className="py-3">
@@ -117,19 +172,19 @@ export default function Plots() {
                         <div className="flex items-start justify-between gap-2">
                           <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{plot.name}</p>
                           <div className="flex items-center gap-1 shrink-0">
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(plot)}>
+                            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(plot)}>
                               <Pencil className="h-4 w-4" />
                             </Button>
                             <AlertDialog>
                               <AlertDialogTrigger asChild>
-                                <Button variant="ghost" size="icon" onClick={() => setDeleteId(plot.id)}>
+                                <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(plot.id)}>
                                   <Trash2 className="h-4 w-4 text-red-500" />
                                 </Button>
                               </AlertDialogTrigger>
                               <AlertDialogContent>
                                 <AlertDialogHeader>
                                   <AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle>
-                                  <AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription>
+                                  <AlertDialogDescription>{t('common.areYouSure')}{deletingPlot ? <> «{deletingPlot.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription>
                                 </AlertDialogHeader>
                                 <AlertDialogFooter>
                                   <AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel>
@@ -166,7 +221,7 @@ export default function Plots() {
               <TableBody>
                 {paginatedPlots.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell>
+                    <TableCell colSpan={6} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('plots.addPlot')}</Button>}</span></TableCell>
                   </TableRow>
                 ) : (
                   paginatedPlots.map((plot) => (
@@ -177,19 +232,19 @@ export default function Plots() {
                       <TableCell>{plot.soil_type}</TableCell>
                       <TableCell><Badge className={statusColors[plot.status] || ''}>{statusLabel(plot.status)}</Badge></TableCell>
                       <TableCell className="text-right space-x-2">
-                        <Button variant="ghost" size="icon" onClick={() => openEdit(plot)}>
+                        <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(plot)}>
                           <Pencil className="h-4 w-4" />
                         </Button>
                         <AlertDialog>
                           <AlertDialogTrigger asChild>
-                            <Button variant="ghost" size="icon" onClick={() => setDeleteId(plot.id)}>
+                            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(plot.id)}>
                               <Trash2 className="h-4 w-4 text-red-500" />
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle>
-                              <AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription>
+                              <AlertDialogDescription>{t('common.areYouSure')}{deletingPlot ? <> «{deletingPlot.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                               <AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel>
@@ -207,7 +262,7 @@ export default function Plots() {
             )}
             <MobileListContainer>
               {paginatedPlots.map((plot) => (
-                <MobileListItem key={plot.id} onEdit={() => openEdit(plot)} onDelete={() => doDelete(plot.id)}>
+                <MobileListItem key={plot.id} onEdit={() => openEdit(plot)} onDelete={() => doDelete(plot.id)} deleteConfirmLabel={plot.name}>
                   <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{plot.name}</p>
                   <p className="text-sm text-slate-500 truncate">{getFarmName(plot.farm_id)}</p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-slate-500">
@@ -219,8 +274,8 @@ export default function Plots() {
                 </MobileListItem>
               ))}
             </MobileListContainer>
-            {paginatedPlots.length === 0 && <MobileEmptyState message={t('common.noData')} />}
-            <Pagination total={plots.length} page={cp} onPageChange={setPage} />
+            {paginatedPlots.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('plots.addPlot')}</Button>} />}
+            <Pagination total={filteredPlots.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
 

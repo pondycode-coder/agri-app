@@ -87,8 +87,23 @@ describe("Tasks page", () => {
     await user.type(wageInput, '8000');
     await user.clear(advanceInput);
     await user.type(advanceInput, '2000');
-    expect(wageInput.value).toBe('8000');
-    expect(advanceInput.value).toBe('2000');
+    // Amounts are displayed with thousand separators (e.g. "8 000");
+    // compare the underlying digits.
+    expect(wageInput.value.replace(/[^\d]/g, '')).toBe('8000');
+    expect(advanceInput.value.replace(/[^\d]/g, '')).toBe('2000');
+  });
+
+  it("shows the Kanban board with one column per task status", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderTasks();
+
+    await user.click(screen.getByText(/Vue Kanban/i));
+
+    // One column header per status (board mode unmounts the table).
+    expect(screen.getAllByText(/En Attente/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/En Cours/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Terminée/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Annulée/i).length).toBeGreaterThan(0);
   });
 
 });

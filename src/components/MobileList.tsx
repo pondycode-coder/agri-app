@@ -20,18 +20,25 @@ export function MobileListContainer({ children }: { children: ReactNode }) {
   return <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">{children}</div>;
 }
 
-export function MobileEmptyState({ message }: { message: string }) {
-  return <div className="md:hidden p-8 text-center text-sm text-slate-500">{message}</div>;
+export function MobileEmptyState({ message, action }: { message: string; action?: ReactNode }) {
+  return (
+    <div className="md:hidden flex flex-col items-center gap-3 p-8 text-center text-sm text-slate-500">
+      <span>{message}</span>
+      {action}
+    </div>
+  );
 }
 
 interface MobileListItemProps {
   children: ReactNode;
   onEdit?: () => void;
   onDelete?: () => void;
+  /** Record name shown in the delete confirmation (and enables the undo hint). */
+  deleteConfirmLabel?: string;
 }
 
 /** Single mobile list row with optional edit/delete actions. */
-export function MobileListItem({ children, onEdit, onDelete }: MobileListItemProps) {
+export function MobileListItem({ children, onEdit, onDelete, deleteConfirmLabel }: MobileListItemProps) {
   const { t } = useI18n();
   return (
     <div className="flex items-center justify-between gap-3 py-3.5 px-4">
@@ -52,7 +59,7 @@ export function MobileListItem({ children, onEdit, onDelete }: MobileListItemPro
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle>
-                <AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription>
+                <AlertDialogDescription>{t('common.areYouSure')}{deleteConfirmLabel ? <> «{deleteConfirmLabel}». {t('common.deleteUndoHint')}</> : null}</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>

@@ -1,16 +1,18 @@
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/context/I18nProvider';
-import { Grid, Table } from 'lucide-react';
+import { Grid, Table, SquareKanban } from 'lucide-react';
 
-export type ListViewMode = 'table' | 'grid';
+export type ListViewMode = 'table' | 'grid' | 'board';
 
 interface ViewToggleProps {
   mode: ListViewMode;
   onChange: (mode: ListViewMode) => void;
+  /** Show the Kanban board button (only pages that implement a board). */
+  showBoard?: boolean;
 }
 
 /** Toggle between the classic table layout and the alternative card-grid layout. */
-export function ViewToggle({ mode, onChange }: ViewToggleProps) {
+export function ViewToggle({ mode, onChange, showBoard }: ViewToggleProps) {
   const { t } = useI18n();
   return (
     <div className="flex items-center gap-2">
@@ -32,6 +34,17 @@ export function ViewToggle({ mode, onChange }: ViewToggleProps) {
         <Grid className="h-4 w-4 mr-1.5" />
         {t('common.gridView')}
       </Button>
+      {showBoard && (
+        <Button
+          variant="outline"
+          size="sm"
+          className={mode === 'board' ? 'border-emerald-600 text-emerald-700' : ''}
+          onClick={() => onChange('board')}
+        >
+          <SquareKanban className="h-4 w-4 mr-1.5" />
+          {t('common.boardView')}
+        </Button>
+      )}
     </div>
   );
 }

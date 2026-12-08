@@ -598,3 +598,139 @@ describe("LocalDatabaseStore - harvest revenue sync", () => {
     for (const id of pushedIds) expect(isUuid(id)).toBe(true);
   });
 });
+
+describe("LocalDatabaseStore - restore (undo delete)", () => {
+  afterEach(() => {
+    dbStore.attachRemote(null);
+  });
+
+  it("restores a deleted financial record locally and pushes it back", async () => {
+    const backend = new FakeBackend("farm-1");
+    dbStore.attachRemote(backend);
+    await flush();
+
+    const rec = dbStore.saveFinancialRecord({
+      farm_id: "farm-1",
+      type: "expense",
+      amount: 12345,
+      description: "Undo me",
+      category: "Autre Dépense",
+      date: "2026-09-01",
+    });
+    await flush();
+    expect(dbStore.getFinancials().some((f) => f.id === rec.id)).toBe(true);
+
+    dbStore.deleteFinancialRecord(rec.id);
+    expect(dbStore.getFinancials().some((f) => f.id === rec.id)).toBe(false);
+
+    dbStore.restoreFinancialRecord(rec);
+    await flush();
+
+    expect(dbStore.getFinancials().some((f) => f.id === rec.id)).toBe(true);
+    const pushedIds = backend.upserts
+      .filter((u) => u.table === "financial_records")
+      .flatMap((u) => u.rows.map((r) => r.id));
+    expect(pushedIds).toContain(rec.id);
+    // Idempotent: restoring twice does not duplicate the row.
+    dbStore.restoreFinancialRecord(rec);
+    expect(dbStore.getFinancials().filter((f) => f.id === rec.id)).toHaveLength(1);
+  });
+
+  it("restores a deleted task together with its linked financial records", async () => {
+    const task = dbStore.saveTask({
+      farm_id: "farm-1",
+      worker_id: "wrk-1",
+      title: "Undo task",
+      wage_amount: 3500,
+      status: "completed",
+      wage_paid: true,
+    });
+    const linked = dbStore.getFinancials().filter((f) => f.task_id === task.id);
+    expect(linked.length).toBeGreaterThan(0);
+
+    dbStore.deleteTask(task.id);
+    expect(dbStore.getTasks().some((t) => t.id === task.id)).toBe(false);
+    expect(dbStore.getFinancials().some((f) => f.task_id === task.id)).toBe(false);
+
+    dbStore.restoreTask(task, linked);
+    expect(dbStore.getTasks().some((t) => t.id === task.id)).toBe(true);
+    expect(dbStore.getFinancials().filter((f) => f.task_id === task.id)).toHaveLength(linked.length);
+  });
+
+  it("returns pendingSyncCount to zero after queued pushes complete", async () => {
+    const backend = new FakeBackend("farm-1");
+    dbStore.attachRemote(backend);
+    await flush();
+    expect(dbStore.pendingSyncCount).toBe(0);
+
+    dbStore.saveWorker({ farm_id: "farm-1", name: "Pending Test", role: "field_worker" });
+    await flush();
+    await flush();
+    expect(dbStore.pendingSyncCount).toBe(0);
+  });
+});
+
+describe("LocalDatabaseStore - conflict-safe hydrate, activity log & auto-backup", () => {
+  afterEach(() => {
+    dbStore.attachRemote(null);
+  });
+
+  it("keeps newer local edits when hydrating with pending sync work", async () => {
+    const backend = new FakeBackend("farm-1");
+    dbStore.attachRemote(backend);
+    await flush();
+
+    // Local edit made while sync pushes are still queued.
+    const local = dbStore.saveWorker({ farm_id: "farm-1", name: "Local Newer Name", role: "field_worker" });
+    const localOnly = dbStore.saveWorker({ farm_id: "farm-1", name: "Local Only Worker", role: "field_worker" });
+    expect(dbStore.pendingSyncCount).toBeGreaterThan(0);
+
+    // The server holds an older copy of the same worker.
+    backend.tables["workers"] = [
+      {
+        ...local,
+        name: "Server Older Name",
+        updated_at: "2020-01-01T00:00:00.000Z",
+      },
+    ];
+
+    await dbStore.hydrateFromRemote("farm-1");
+
+    const workers = dbStore.getWorkers();
+    expect(workers.find((w) => w.id === local.id)?.name).toBe("Local Newer Name");
+    expect(workers.some((w) => w.id === localOnly.id && w.name === "Local Only Worker")).toBe(true);
+  });
+
+  it("logs created and deleted activity entries", async () => {
+    await flush();
+    const worker = dbStore.saveWorker({
+      farm_id: "farm-1",
+      name: "Activity Log Worker",
+      role: "field_worker",
+    });
+
+    let log = dbStore.getActivityLog();
+    expect(log.some((e) => e.action === "created" && e.entity === "workers" && e.label === "Activity Log Worker")).toBe(true);
+
+    dbStore.deleteWorker(worker.id);
+
+    log = dbStore.getActivityLog();
+    expect(log.some((e) => e.action === "deleted" && e.entity === "workers" && e.id === worker.id)).toBe(true);
+  });
+
+  it("creates a daily automatic backup that can be restored", async () => {
+    // Force a fresh snapshot for today (earlier tests may have created one).
+    localStorage.removeItem(`agri_auto_backup_${new Date().toISOString().split('T')[0]}`);
+    dbStore.saveWorker({ farm_id: "farm-1", name: "Backup Snapshot Worker", role: "field_worker" });
+    await flush();
+
+    const backups = dbStore.listAutoBackups();
+    expect(backups.length).toBeGreaterThan(0);
+    const latest = backups[0];
+    expect(latest.key).toContain("agri_auto_backup_");
+
+    const data = dbStore.getAutoBackup(latest.key);
+    expect(data).not.toBeNull();
+    expect(data!.data.workers.some((w) => w.name === "Backup Snapshot Worker")).toBe(true);
+  });
+});

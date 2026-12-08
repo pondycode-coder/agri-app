@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '@/context/I18nProvider';
 import { dbStore } from '@/services/store';
 import { Button } from '@/components/ui/button';
-import { WifiOff, AlertTriangle, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { WifiOff, AlertTriangle, RefreshCw, CheckCircle2, Clock } from 'lucide-react';
 
 /**
  * Global online-synchronization indicator: offline warning, sync-failure
@@ -22,6 +22,10 @@ export function SyncStatusBar() {
   const syncing = dbStore.isSyncing;
   const error = dbStore.lastSyncError;
   const synced = dbStore.lastSyncedAt;
+  const pending = dbStore.pendingSyncCount;
+  const syncedTime = synced
+    ? new Date(synced).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : null;
 
   return (
     <div className="mb-4 space-y-2">
@@ -49,13 +53,25 @@ export function SyncStatusBar() {
       {online && !error && syncing && (
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <RefreshCw className="h-4 w-4 animate-spin" />
-          {t('sync.syncing')}
+          <span>
+            {t('sync.syncing')}
+            {pending > 0 && <span className="text-slate-400"> — {pending} {t('sync.pendingChanges')}</span>}
+          </span>
         </div>
       )}
-      {online && !error && !syncing && synced && (
+      {online && !error && !syncing && pending > 0 && (
+        <div className="flex items-center gap-2 text-sm text-slate-500">
+          <Clock className="h-4 w-4" />
+          <span>{pending} {t('sync.pendingChanges')}</span>
+        </div>
+      )}
+      {online && !error && !syncing && pending === 0 && synced && (
         <div className="flex items-center gap-1.5 text-xs text-slate-400">
           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-          {t('sync.synced')}
+          <span>
+            {t('sync.synced')}
+            {syncedTime && <span> — {syncedTime}</span>}
+          </span>
         </div>
       )}
     </div>

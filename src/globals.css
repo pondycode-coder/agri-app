@@ -111,3 +111,14 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Compact table density (toggled from the header, persisted locally). */
+.agri-density-compact table td {
+  padding-top: 0.45rem !important;
+  padding-bottom: 0.45rem !important;
+}
+
+.agri-density-compact table th {
+  padding-top: 0.5rem !important;
+  padding-bottom: 0.5rem !important;
+}

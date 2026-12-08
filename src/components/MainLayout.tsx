@@ -3,6 +3,7 @@ import { useI18n } from '@/context/I18nProvider';
 import { useAuth } from '@/context/AuthProvider';
 import { dbStore } from '@/services/store';
 import { SyncStatusBar } from '@/components/SyncStatusBar';
+import { GlobalSearch } from '@/components/GlobalSearch';
 import { hasPermission, Resource } from '@/utils/rbac';
 import { Link, useLocation } from 'react-router-dom';
 import {
@@ -30,6 +31,7 @@ import {
   ServerCog,
   CircleHelp,
   DatabaseBackup,
+  Rows3,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -58,6 +60,13 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
   const [busy, setBusy] = useState(false);
   const [createForm, setCreateForm] = useState({ name: '', location: '', size_in_hectares: '1', description: '' });
   const [joinId, setJoinId] = useState('');
+  const [density, setDensity] = useState<'comfortable' | 'compact'>(
+    () => (localStorage.getItem('agri_table_density') === 'compact' ? 'compact' : 'comfortable'),
+  );
+
+  useEffect(() => {
+    localStorage.setItem('agri_table_density', density);
+  }, [density]);
   const { toast } = useToast();
 
   const activeFarm = farms.find((f) => f.id === activeFarmId) || null;
@@ -157,7 +166,7 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col md:flex-row">
+    <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col md:flex-row ${density === 'compact' ? 'agri-density-compact' : ''}`}>
       {/* Mobile Top Header */}
       <div className="md:hidden flex items-center justify-between bg-white dark:bg-slate-900 border-b px-4 py-3 sticky top-0 z-30 shadow-sm">
         <div className="flex items-center space-x-2">
@@ -211,6 +220,11 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
                 </div>
               </div>
             </Link>
+          </div>
+
+          {/* Global search (Ctrl+K) */}
+          <div className="px-3 pt-3">
+            <GlobalSearch />
           </div>
 
           {/* Navigation Links */}
@@ -357,6 +371,16 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
           </div>
 
           <div className="flex items-center space-x-4">
+            <Button
+              variant="ghost"
+              size="icon"
+              title={t('common.tableDensity')}
+              aria-label={t('common.tableDensity')}
+              aria-pressed={density === 'compact'}
+              onClick={() => setDensity((d) => (d === 'compact' ? 'comfortable' : 'compact'))}
+            >
+              <Rows3 className="h-5 w-5 text-slate-500" />
+            </Button>
             <div className="text-right">
               <p className="text-sm font-bold text-slate-900 dark:text-white leading-tight">
                 {user?.name}

@@ -20,6 +20,12 @@ import {
   ArrowRight,
   BarChart3,
   Users,
+  CalendarClock,
+  Wallet,
+  CheckCircle2,
+  Circle,
+  X,
+  History,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -48,6 +54,13 @@ const WORKERS_PER_SLIDE = 5;
 export default function Dashboard() {
   const { t, locale } = useI18n();
   const [, setTick] = useState(0);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('agri_onboarding_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const localeTag = locale === 'en' ? 'en-US' : 'fr-FR';
 
   const roleLabels: Record<string, string> = {
@@ -65,6 +78,7 @@ export default function Dashboard() {
   const workers = dbStore.getWorkers();
   const tasks = dbStore.getTasks();
   const financials = dbStore.getFinancials();
+  const harvests = dbStore.getHarvests();
 
   const activeWorkersCount = workers.filter((w) => w.is_active).length;
   const inactiveWorkersCount = workers.length - activeWorkersCount;
@@ -102,6 +116,144 @@ export default function Dashboard() {
     .filter((t) => !t.wage_paid && t.status !== 'cancelled')
     .reduce((sum, task) => sum + Math.max(0, (task.wage_amount || 0) - (task.advance_amount || 0)), 0);
 
+  // --- Actionable alerts ("À surveiller") ---------------------------------
+  const todayStr = new Date().toISOString().split('T')[0];
+  const in14Days = new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0];
+  const isOpenTask = (task: (typeof tasks)[number]) => task.status === 'pending' || task.status === 'in_progress';
+  const overdueTasks = tasks.filter((task) => isOpenTask(task) && task.due_date && task.due_date < todayStr);
+  const dueTodayTasks = tasks.filter((task) => isOpenTask(task) && task.due_date === todayStr);
+  const unpaidWageTasks = tasks.filter(
+    (task) => !task.wage_paid && task.status !== 'cancelled' && Math.max(0, (task.wage_amount || 0) - (task.advance_amount || 0)) > 0,
+  );
+  const lowStockItems = inventory.filter((item) => item.quantity <= 10);
+  const upcomingHarvests = crops.filter(
+    (c) => (c.status === 'planted' || c.status === 'growing') && c.expected_harvest_date && c.expected_harvest_date <= in14Days,
+  );
+
+  const joinNames = (names: string[]) => {
+    const shown = names.slice(0, 2).join(', ');
+    return names.length > 2 ? `${shown} +${names.length - 2}` : shown;
+  };
+
+  const alerts: Array<{
+    key: string;
+    icon: React.ReactNode;
+    iconClass: string;
+    title: string;
+    detail: string;
+    to: string;
+    count: number;
+  }> = [];
+  if (overdueTasks.length > 0) {
+    alerts.push({
+      key: 'overdue',
+      icon: <AlertTriangle className="h-4 w-4" />,
+      iconClass: 'bg-red-100 text-red-600',
+      title: t('dashboard.overdueTasks'),
+      detail: joinNames(overdueTasks.map((task) => task.title)),
+      to: '/dashboard/tasks',
+      count: overdueTasks.length,
+    });
+  }
+  if (dueTodayTasks.length > 0) {
+    alerts.push({
+      key: 'due-today',
+      icon: <CalendarClock className="h-4 w-4" />,
+      iconClass: 'bg-amber-100 text-amber-600',
+      title: t('dashboard.dueTodayTasks'),
+      detail: joinNames(dueTodayTasks.map((task) => task.title)),
+      to: '/dashboard/tasks',
+      count: dueTodayTasks.length,
+    });
+  }
+  if (unpaidWageTasks.length > 0) {
+    alerts.push({
+      key: 'unpaid',
+      icon: <Wallet className="h-4 w-4" />,
+      iconClass: 'bg-amber-100 text-amber-600',
+      title: t('dashboard.unpaidWages'),
+      detail: `${formatFCFA(totalWagesPending)} · ${unpaidWageTasks.length}`,
+      to: '/dashboard/financials',
+      count: unpaidWageTasks.length,
+    });
+  }
+  if (lowStockItems.length > 0) {
+    alerts.push({
+      key: 'low-stock',
+      icon: <Package className="h-4 w-4" />,
+      iconClass: 'bg-indigo-100 text-indigo-600',
+      title: t('dashboard.lowStock'),
+      detail: joinNames(lowStockItems.map((item) => item.name)),
+      to: '/dashboard/inventory',
+      count: lowStockItems.length,
+    });
+  }
+  if (upcomingHarvests.length > 0) {
+    alerts.push({
+      key: 'harvests',
+      icon: <Sprout className="h-4 w-4" />,
+      iconClass: 'bg-emerald-100 text-emerald-600',
+      title: t('dashboard.harvestsSoon'),
+      detail: joinNames(upcomingHarvests.map((c) => `${c.crop_name} — ${c.expected_harvest_date}`)),
+      to: '/dashboard/crops',
+      count: upcomingHarvests.length,
+    });
+  }
+  const alertsTotal = alerts.reduce((sum, a) => sum + a.count, 0);
+
+  // --- Profitability per crop cycle (same definition as the Crops page) ---
+  const cycleProfitability = crops
+    .map((c) => {
+      const cycleHarvests = harvests.filter((h) => h.crop_cycle_id === c.id);
+      const revenue = cycleHarvests.length > 0
+        ? cycleHarvests.reduce((sum, h) => sum + (h.revenue_fcfa || 0), 0)
+        : (c.revenue_fcfa || 0);
+      const cost = c.estimated_cost_fcfa || 0;
+      const margin = revenue - cost;
+      const coverage = cost > 0 ? Math.min(100, Math.round((revenue / cost) * 100)) : (revenue > 0 ? 100 : 0);
+      const plot = plots.find((p) => p.id === c.plot_id);
+      return { ...c, revenue, cost, margin, coverage, plotName: plot?.name || '—' };
+    })
+    .sort((a, b) => b.margin - a.margin)
+    .slice(0, 6);
+
+  // --- Onboarding checklist + recent activity -----------------------------
+  const onboardingSteps = [
+    { done: farms.length > 0, label: t('dashboard.onboardingFarm'), to: '/dashboard/farms' },
+    { done: plots.length > 0, label: t('dashboard.onboardingPlot'), to: '/dashboard/plots' },
+    { done: workers.length > 0, label: t('dashboard.onboardingWorker'), to: '/dashboard/workers' },
+    { done: tasks.length > 0, label: t('dashboard.onboardingTask'), to: '/dashboard/tasks' },
+    { done: harvests.length > 0 || financials.length > 0, label: t('dashboard.onboardingRecord'), to: '/dashboard/financials' },
+  ];
+  const onboardingComplete = onboardingSteps.every((step) => step.done);
+  const dismissOnboarding = () => {
+    try {
+      localStorage.setItem('agri_onboarding_dismissed', '1');
+    } catch {
+      /* storage unavailable */
+    }
+    setOnboardingDismissed(true);
+  };
+
+  const activityLog = dbStore.getActivityLog().slice(0, 6);
+  const activityEntityLabels: Record<string, string> = {
+    farms: t('layout.sidebar.farms'),
+    plots: t('layout.sidebar.plots'),
+    crop_cycles: t('layout.sidebar.crops'),
+    harvests: t('layout.sidebar.crops'),
+    contacts: t('layout.sidebar.contacts'),
+    inventory: t('layout.sidebar.inventory'),
+    workers: t('layout.sidebar.workers'),
+    tasks: t('layout.sidebar.tasks'),
+    financials: t('layout.sidebar.financials'),
+    investments: t('layout.sidebar.investments'),
+  };
+  const activityActionLabels: Record<string, string> = {
+    created: t('dashboard.activityCreated'),
+    updated: t('dashboard.activityUpdated'),
+    deleted: t('dashboard.activityDeleted'),
+  };
+
   const recentTasks = [...tasks].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
   // Paginated worker force: chunk workers into horizontal slides of WORKERS_PER_SLIDE rows.
@@ -128,14 +280,26 @@ export default function Dashboard() {
       .map(([key, amounts]) => ({ name: formatMonthLabel(key, localeTag), ...amounts }));
   })();
 
-  // Pie Chart for Crop Breakdown
-  const cropDistribution = [
-    { name: 'Cacao', value: 45 },
-    { name: 'Tomate', value: 25 },
-    { name: 'Plantain', value: 20 },
-    { name: 'Maïs', value: 10 },
-  ];
-  const COLORS = ['#16a34a', '#ef4444', '#f59e0b', '#3b82f6'];
+  // Pie Chart for Crop Breakdown — real share of cultivated area per crop
+  // (falls back to cycle counts when plot sizes are unknown).
+  const cropDistribution = (() => {
+    const byCrop = new Map<string, number>();
+    for (const c of crops) {
+      const plot = plots.find((p) => p.id === c.plot_id);
+      byCrop.set(c.crop_name, (byCrop.get(c.crop_name) || 0) + (plot?.size_in_hectares || 0));
+    }
+    let total = [...byCrop.values()].reduce((sum, v) => sum + v, 0);
+    if (total <= 0) {
+      byCrop.clear();
+      for (const c of crops) byCrop.set(c.crop_name, (byCrop.get(c.crop_name) || 0) + 1);
+      total = crops.length;
+    }
+    if (total <= 0) return [];
+    return [...byCrop.entries()]
+      .map(([name, weight]) => ({ name, value: Math.round((weight / total) * 1000) / 10 }))
+      .sort((a, b) => b.value - a.value);
+  })();
+  const COLORS = ['#16a34a', '#ef4444', '#f59e0b', '#3b82f6', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16'];
 
   return (
     <MainLayout>
@@ -160,6 +324,46 @@ export default function Dashboard() {
             </p>
           </div>
         </div>
+
+        {/* Onboarding checklist */}
+        {!onboardingDismissed && (
+          <Card className="border-emerald-200 shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="flex items-center gap-2 text-base font-bold">
+                <Sprout className="h-5 w-5 text-emerald-600" />
+                {t('dashboard.onboardingTitle')}
+              </CardTitle>
+              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('dashboard.onboardingDismiss')} onClick={dismissOnboarding}>
+                <X className="h-4 w-4" />
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {onboardingComplete ? (
+                <div className="flex items-center gap-2 text-sm font-medium text-emerald-700">
+                  <CheckCircle2 className="h-5 w-5 shrink-0" />
+                  {t('dashboard.onboardingDone')}
+                </div>
+              ) : (
+                <ul className="space-y-2">
+                  {onboardingSteps.map((step) => (
+                    <li key={step.label}>
+                      <Link to={step.to} className="group flex items-center gap-2.5 text-sm">
+                        {step.done ? (
+                          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
+                        ) : (
+                          <Circle className="h-5 w-5 shrink-0 text-slate-300" />
+                        )}
+                        <span className={step.done ? 'text-slate-400 line-through' : 'font-medium text-slate-700 group-hover:text-emerald-700 dark:text-slate-200'}>
+                          {step.label}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* High Level Stat Cards Grid */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -336,6 +540,45 @@ export default function Dashboard() {
           </Card>
         </div>
 
+        {/* Actionable alerts */}
+        <Card className="shadow-sm border-amber-200">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-base font-bold flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              {t('dashboard.alertsTitle')}
+            </CardTitle>
+            {alerts.length > 0 && (
+              <Badge className="bg-red-600 text-white hover:bg-red-700">{alertsTotal}</Badge>
+            )}
+          </CardHeader>
+          <CardContent>
+            {alerts.length === 0 ? (
+              <div className="flex items-center gap-2 py-2 text-sm text-slate-500">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
+                {t('dashboard.alertsEmpty')}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {alerts.map((alert) => (
+                  <Link key={alert.key} to={alert.to} className="group flex items-center gap-3 py-3">
+                    <span className={`shrink-0 rounded-lg p-2 ${alert.iconClass}`}>{alert.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
+                        {alert.title}
+                        <Badge variant="secondary" className="ml-2">{alert.count}</Badge>
+                      </span>
+                      <span className="block truncate text-xs text-slate-500" title={alert.detail}>
+                        {alert.detail}
+                      </span>
+                    </span>
+                    <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-emerald-600" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
         {/* Charts & Interactive Section */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Main Financial Bar Chart */}
@@ -390,6 +633,10 @@ export default function Dashboard() {
               <CardDescription>Part de superficie cultivée (%)</CardDescription>
             </CardHeader>
             <CardContent className="flex-1 flex flex-col items-center justify-center">
+              {cropDistribution.length === 0 ? (
+                <p className="py-8 text-sm text-slate-500">{t('common.noData')}</p>
+              ) : (
+                <>
               <div className="h-52 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
@@ -420,9 +667,107 @@ export default function Dashboard() {
                   </div>
                 ))}
               </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </div>
+
+        {/* Profitability per crop cycle */}
+        <Card className="shadow-sm">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Sprout className="h-5 w-5 text-emerald-600" />
+                {t('dashboard.profitabilityTitle')}
+              </CardTitle>
+              <CardDescription>{t('dashboard.profitabilityDesc')}</CardDescription>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/dashboard/crops">
+                {t('dashboard.viewCycles')} <ArrowRight className="ml-1 h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {cycleProfitability.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">{t('common.noData')}</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('dashboard.activeCropCycles')}</TableHead>
+                    <TableHead className="text-right">{t('dashboard.revenue')}</TableHead>
+                    <TableHead className="text-right">{t('dashboard.estimatedCost')}</TableHead>
+                    <TableHead className="text-right">{t('dashboard.margin')}</TableHead>
+                    <TableHead>{t('dashboard.costCoverage')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {cycleProfitability.map((cycle) => (
+                    <TableRow key={cycle.id}>
+                      <TableCell>
+                        <span className="font-medium text-slate-800 dark:text-slate-100">{cycle.crop_name}</span>
+                        <span className="block text-xs text-slate-500">
+                          {cycle.plotName}{cycle.variety ? ` • ${cycle.variety}` : ''}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">{formatFCFA(cycle.revenue)}</TableCell>
+                      <TableCell className="text-right">{formatFCFA(cycle.cost)}</TableCell>
+                      <TableCell className="text-right">
+                        <Badge className={cycle.margin >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}>
+                          {formatFCFA(cycle.margin)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex min-w-[130px] items-center gap-2">
+                          <div className="h-2 w-24 overflow-hidden rounded bg-slate-200 dark:bg-slate-700">
+                            <div
+                              className={`h-full ${cycle.coverage >= 100 ? 'bg-emerald-500' : cycle.coverage >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
+                              style={{ width: `${cycle.coverage}%` }}
+                            />
+                          </div>
+                          <span className="text-xs text-slate-500">{cycle.coverage}%</span>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Recent activity (audit trail) */}
+        <Card className="shadow-sm">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-base font-bold">
+              <History className="h-5 w-5 text-emerald-600" />
+              {t('dashboard.activityTitle')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {activityLog.length === 0 ? (
+              <p className="py-4 text-center text-sm text-slate-500">{t('dashboard.activityEmpty')}</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {activityLog.map((entry, idx) => (
+                  <div key={`${entry.ts}-${idx}`} className="flex items-center gap-3 py-2.5">
+                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${entry.action === 'created' ? 'bg-emerald-500' : entry.action === 'updated' ? 'bg-blue-500' : 'bg-red-400'}`} />
+                    <span className="min-w-0 flex-1 truncate text-sm text-slate-700 dark:text-slate-200">
+                      <strong>{activityActionLabels[entry.action] || entry.action}</strong>
+                      {' · '}{activityEntityLabels[entry.entity] || entry.entity}
+                      {' · '}{entry.label}
+                    </span>
+                    <span className="shrink-0 text-xs text-slate-400">
+                      {new Date(entry.ts).toLocaleString(localeTag, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Recent Tasks & Workers Overview */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

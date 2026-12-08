@@ -15,8 +15,9 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { BookUser, Plus, Pencil, Trash2, Search } from 'lucide-react';
+import { BookUser, Plus, Pencil, Trash2, Search, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 
@@ -32,6 +33,7 @@ export default function Contacts() {
   const [editing, setEditing] = useState<Contact | null>(null);
   const [form, setForm] = useState({ name: '', type: 'customer' as Contact['type'], phone: '', email: '', address: '', notes: '' });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState(false);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | Contact['type']>('all');
   const [page, setPage] = useState(1);
@@ -55,25 +57,42 @@ export default function Contacts() {
     setPage(1);
   }, [search, typeFilter]);
 
+  const filtersActive = !!search.trim() || typeFilter !== 'all';
+  const clearFilters = () => { setSearch(''); setTypeFilter('all'); };
+
   const cp = clampPage(page, filteredContacts.length);
   const paginatedContacts = filteredContacts.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
   const openCreate = () => {
     setEditing(null);
+    setDuplicateWarning(false);
     setForm({ name: '', type: 'customer', phone: '', email: '', address: '', notes: '' });
     setDialogOpen(true);
   };
 
   const openEdit = (c: Contact) => {
     setEditing(c);
+    setDuplicateWarning(false);
     setForm({ name: c.name, type: c.type, phone: c.phone, email: c.email || '', address: c.address || '', notes: c.notes || '' });
     setDialogOpen(true);
   };
 
-  const handleSave = () => {
+  const saveNow = () => {
     dbStore.saveContact({ ...form, id: editing?.id });
     setDialogOpen(false);
+    setDuplicateWarning(false);
     toast({ title: editing ? t('common.successUpdated') : t('common.successCreated') });
+  };
+
+  const handleSave = () => {
+    const digits = form.phone.replace(/[^\d]/g, '');
+    const isDuplicate = digits.length >= 9
+      && contacts.some((c) => c.id !== editing?.id && c.phone.replace(/[^\d]/g, '') === digits);
+    if (isDuplicate && !duplicateWarning) {
+      setDuplicateWarning(true);
+      return;
+    }
+    saveNow();
   };
 
   const handleDelete = () => {
@@ -81,10 +100,20 @@ export default function Contacts() {
   };
 
   const doDelete = (id: string) => {
+    const snapshot = contacts.find((c) => c.id === id);
     dbStore.deleteContact(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreContact(snapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingContact = contacts.find((c) => c.id === deleteId);
 
   const typeBadgeColor: Record<string, string> = {
     customer: 'bg-blue-100 text-blue-800', supplier: 'bg-amber-100 text-amber-800', partner: 'bg-emerald-100 text-emerald-800',
@@ -119,26 +148,36 @@ export default function Contacts() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex justify-end px-4 pt-3">
+            <div className="flex items-center justify-end gap-2 px-4 pt-3">
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
               <ViewToggle mode={viewMode} onChange={setViewMode} />
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedContacts.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('contacts.addContact')}</Button>
+                    )}
+                  </p>
                 ) : paginatedContacts.map((c) => (
                   <Card key={c.id} className="py-3">
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{c.name}</p>
                         <div className="flex items-center gap-1 shrink-0">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => setDeleteId(c.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(c.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingContact ? <> «{deletingContact.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -169,7 +208,7 @@ export default function Contacts() {
               </TableHeader>
               <TableBody>
                 {paginatedContacts.length === 0 ? (
-                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('contacts.addContact')}</Button>}</span></TableCell></TableRow>
                 ) : paginatedContacts.map((c) => (
                   <TableRow key={c.id}>
                     <TableCell className="font-medium">{c.name}</TableCell>
@@ -178,13 +217,13 @@ export default function Contacts() {
                     <TableCell>{c.email || '—'}</TableCell>
                     <TableCell>{c.address || '—'}</TableCell>
                     <TableCell className="text-right space-x-2">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></Button>
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
-                          <Button variant="ghost" size="icon" onClick={() => setDeleteId(c.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(c.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
-                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingContact ? <> «{deletingContact.name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                           <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
@@ -197,7 +236,7 @@ export default function Contacts() {
             )}
             <MobileListContainer>
               {paginatedContacts.map((c) => (
-                <MobileListItem key={c.id} onEdit={() => openEdit(c)} onDelete={() => doDelete(c.id)}>
+                <MobileListItem key={c.id} onEdit={() => openEdit(c)} onDelete={() => doDelete(c.id)} deleteConfirmLabel={c.name}>
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{c.name}</p>
                     <Badge className={`shrink-0 ${typeBadgeColor[c.type] || ''}`}>{typeLabels[c.type] || c.type}</Badge>
@@ -210,7 +249,7 @@ export default function Contacts() {
                 </MobileListItem>
               ))}
             </MobileListContainer>
-            {paginatedContacts.length === 0 && <MobileEmptyState message={t('common.noData')} />}
+            {paginatedContacts.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('contacts.addContact')}</Button>} />}
             <Pagination total={filteredContacts.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
@@ -234,10 +273,15 @@ export default function Contacts() {
                 <div><Label>{t('contacts.address')}</Label><Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} /></div>
               </div>
               <div><Label>{t('contacts.notes')}</Label><Textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
+              {duplicateWarning && (
+                <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  {t('common.duplicatePhone')}
+                </div>
+              )}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setDialogOpen(false)}>{t('common.cancel')}</Button>
-              <Button onClick={handleSave} className="bg-emerald-600 hover:bg-emerald-700">{t('common.save')}</Button>
+              <Button onClick={handleSave} className="bg-emerald-600 hover:bg-emerald-700">{duplicateWarning ? t('common.saveAnyway') : t('common.save')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

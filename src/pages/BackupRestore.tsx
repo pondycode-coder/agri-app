@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import { DatabaseBackup, Download, Upload } from 'lucide-react';
+import { DatabaseBackup, Download, Upload, History, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -30,7 +30,7 @@ import { BackupData, downloadBackup, isBackupData } from '@/lib/backup';
  * be exported as a JSON file and restored from a file chosen by the user.
  */
 export default function BackupRestore() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { user } = useAuth();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -154,6 +154,48 @@ export default function BackupRestore() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <History className="h-5 w-5 text-emerald-600" />
+            {t('backup.autoTitle')}
+          </CardTitle>
+          <CardDescription>{t('backup.autoDescription')}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {dbStore.listAutoBackups().length === 0 ? (
+            <p className="text-sm text-slate-500">{t('backup.autoEmpty')}</p>
+          ) : (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              {dbStore.listAutoBackups().map((snapshot) => (
+                <li key={snapshot.key} className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                    {new Date(snapshot.exportedAt).toLocaleString(locale === 'en' ? 'en-US' : 'fr-FR', {
+                      day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+                    })}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      const data = dbStore.getAutoBackup(snapshot.key);
+                      if (data) {
+                        setRestoreFile(data);
+                        setRestoreOpen(true);
+                      }
+                    }}
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    {t('backup.restoreConfirmButton')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       <AlertDialog open={restoreOpen} onOpenChange={setRestoreOpen}>
         <AlertDialogContent>

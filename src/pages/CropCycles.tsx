@@ -15,8 +15,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { Sprout, Plus, Pencil, Trash2, Search, Timer, TrendingUp, LandPlot, Wallet, ChevronRight, ChevronDown, StickyNote } from 'lucide-react';
+import { Sprout, Plus, Pencil, Trash2, Search, Filter, Timer, TrendingUp, LandPlot, Wallet, ChevronRight, ChevronDown, StickyNote } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
+import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 
@@ -116,6 +118,9 @@ export default function CropCycles() {
     setPage(1);
   }, [search, statusFilter]);
 
+  const filtersActive = !!search.trim() || statusFilter !== 'all';
+  const clearFilters = () => { setSearch(''); setStatusFilter('all'); };
+
   const cp = clampPage(page, sortedCrops.length);
   const paginatedCrops = sortedCrops.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
 
@@ -174,16 +179,35 @@ export default function CropCycles() {
   };
 
   const doDeleteCycle = (id: string) => {
-    cycleHarvests(id).forEach((h) => dbStore.deleteHarvest(h.id));
+    const snapshot = dbStore.getCropCycles().find((c) => c.id === id);
+    const harvestSnapshot = cycleHarvests(id);
+    harvestSnapshot.forEach((h) => dbStore.deleteHarvest(h.id));
     dbStore.deleteCropCycle(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreCropCycle(snapshot, harvestSnapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
 
   const handleDeleteHarvest = (id: string) => {
+    const snapshot = dbStore.getHarvests().find((h) => h.id === id);
     dbStore.deleteHarvest(id);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreHarvest(snapshot);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingCycle = dbStore.getCropCycles().find((c) => c.id === deleteId);
 
   const statusLabel = (s: string) => {
     const map: Record<string, string> = { planted: t('crops.statusPlanted'), growing: t('crops.statusGrowing'), harvested: t('crops.statusHarvested'), failed: t('crops.statusFailed') };
@@ -240,13 +264,23 @@ export default function CropCycles() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex justify-end px-4 pt-3">
+            <div className="flex items-center justify-end gap-2 px-4 pt-3">
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
               <ViewToggle mode={viewMode} onChange={setViewMode} />
             </div>
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedCrops.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('crops.addCrop')}</Button>
+                    )}
+                  </p>
                 ) : paginatedCrops.map((crop) => {
                   const ts = totals(crop);
                   const unitsList = Object.entries(ts.units).filter(([, q]) => q > 0);
@@ -267,13 +301,13 @@ export default function CropCycles() {
                             <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => openHarvestDialog(crop)}>
                               <Sprout className="h-3.5 w-3.5 mr-1 text-emerald-600" />{t('crops.harvestBtn')}
                             </Button>
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(crop)}><Pencil className="h-4 w-4" /></Button>
+                            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(crop)}><Pencil className="h-4 w-4" /></Button>
                             <AlertDialog>
                               <AlertDialogTrigger asChild>
-                                <Button variant="ghost" size="icon" onClick={() => setDeleteId(crop.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                                <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(crop.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                               </AlertDialogTrigger>
                               <AlertDialogContent>
-                                <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                                <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingCycle ? <> «{deletingCycle.crop_name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                                 <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDeleteCycle}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                               </AlertDialogContent>
                             </AlertDialog>
@@ -317,7 +351,7 @@ export default function CropCycles() {
               </TableHeader>
               <TableBody>
                 {paginatedCrops.length === 0 ? (
-                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('crops.addCrop')}</Button>}</span></TableCell></TableRow>
                 ) : paginatedCrops.map((crop) => {
                   const ts = totals(crop);
                   const unitsList = Object.entries(ts.units).filter(([, q]) => q > 0);
@@ -326,7 +360,7 @@ export default function CropCycles() {
                     <Fragment key={crop.id}>
                       <TableRow>
                         <TableCell>
-                          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setExpandedId(expanded ? null : crop.id)}>
+                          <Button variant="ghost" size="icon" aria-label={t('common.details')} className="h-8 w-8" onClick={() => setExpandedId(expanded ? null : crop.id)}>
                             {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                           </Button>
                         </TableCell>
@@ -371,13 +405,13 @@ export default function CropCycles() {
                           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => openHarvestDialog(crop)}>
                             <Sprout className="h-3.5 w-3.5 mr-1 text-emerald-600" />{t('crops.harvestBtn')}
                           </Button>
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(crop)}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(crop)}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => setDeleteId(crop.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(crop.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingCycle ? <> «{deletingCycle.crop_name}».</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDeleteCycle}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -412,7 +446,7 @@ export default function CropCycles() {
                                         <span className="font-medium">{formatFCFA(h.revenue_fcfa)}</span>
                                         <AlertDialog>
                                           <AlertDialogTrigger asChild>
-                                            <Button variant="ghost" size="icon" className="h-7 w-7"><Trash2 className="h-3.5 w-3.5 text-red-500" /></Button>
+                                            <Button variant="ghost" size="icon" aria-label={t('common.delete')} className="h-7 w-7"><Trash2 className="h-3.5 w-3.5 text-red-500" /></Button>
                                           </AlertDialogTrigger>
                                           <AlertDialogContent>
                                             <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('crops.harvestDelete')}</AlertDialogDescription></AlertDialogHeader>
@@ -444,6 +478,7 @@ export default function CropCycles() {
                     key={crop.id}
                     onEdit={() => openEdit(crop)}
                     onDelete={() => doDeleteCycle(crop.id)}
+                    deleteConfirmLabel={crop.crop_name}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{crop.crop_name}</p>
@@ -476,7 +511,7 @@ export default function CropCycles() {
                 );
               })}
             </MobileListContainer>
-            {paginatedCrops.length === 0 && <MobileEmptyState message={t('common.noData')} />}
+            {paginatedCrops.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('crops.addCrop')}</Button>} />}
             <Pagination total={sortedCrops.length} page={cp} onPageChange={setPage} />
           </CardContent>
         </Card>
@@ -511,7 +546,7 @@ export default function CropCycles() {
               </div>
               <p className="text-xs text-slate-500">{t('crops.expectedHarvestHint')}</p>
               <div className="grid grid-cols-2 gap-4">
-                <div><Label>{t('crops.costFcfa')}</Label><Input type="number" min={0} placeholder={t('crops.costPlaceholder')} value={form.estimated_cost_fcfa} onChange={(e) => setForm({ ...form, estimated_cost_fcfa: parseInt(e.target.value) || 0 })} /></div>
+                <div><Label>{t('crops.costFcfa')}</Label><FormattedAmountInput placeholder={t('crops.costPlaceholder')} value={form.estimated_cost_fcfa} onChange={(v) => setForm({ ...form, estimated_cost_fcfa: v })} /></div>
               </div>
               <p className="text-xs text-slate-500">{t('crops.revenueViaHarvests')}</p>
             </div>
@@ -546,7 +581,7 @@ export default function CropCycles() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div><Label>{t('crops.revenueFcfa')}</Label><Input type="number" min={0} placeholder={t('crops.revenuePlaceholder')} value={harvestForm.revenue_fcfa} onChange={(e) => setHarvestForm({ ...harvestForm, revenue_fcfa: parseInt(e.target.value) || 0 })} /></div>
+                <div><Label>{t('crops.revenueFcfa')}</Label><FormattedAmountInput placeholder={t('crops.revenuePlaceholder')} value={harvestForm.revenue_fcfa} onChange={(v) => setHarvestForm({ ...harvestForm, revenue_fcfa: v })} /></div>
               </div>
               <div>
                 <Label>{t('crops.harvestNotes')}</Label>

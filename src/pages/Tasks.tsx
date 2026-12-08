@@ -17,8 +17,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MobileListContainer, MobileListItem, MobileEmptyState } from '@/components/MobileList';
 import { PageHeader } from '@/components/PageHeader';
-import { CheckSquare, Plus, Pencil, Trash2, ChevronDown, Search, X, Check, Loader2 } from 'lucide-react';
+import { CheckSquare, Plus, Pencil, Trash2, ChevronDown, Search, X, Check, Loader2, Filter } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
+import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
 import { formatFCFA } from '@/types/database';
@@ -47,7 +49,10 @@ export default function Tasks() {
     due_date: '',
   });
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [errors, setErrors] = useState<{ title?: string; due_date?: string }>({});
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<FarmTask['status'] | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | FarmTask['status']>('all');
   const [dueDateFilter, setDueDateFilter] = useState('');
@@ -74,6 +79,7 @@ export default function Tasks() {
 
   const openCreate = () => {
     setEditing(null);
+    setErrors({});
     setForm({ farm_id: farms[0]?.id || '', title: '', description: '', worker_ids: [], worker_wages: {}, advance_batches: [], plot_id: '', wage_amount: 0, wage_paid: false, status: 'pending', assigned_date: new Date().toISOString().split('T')[0], due_date: '' });
     setDialogOpen(true);
   };
@@ -103,6 +109,7 @@ export default function Tasks() {
           ? Object.fromEntries(workerIds.map((id) => [id, Math.round((task.wage_amount ?? 0) / workerIds.length)]))
           : {};
     setEditing(task);
+    setErrors({});
     setForm({
       farm_id: task.farm_id,
       title: task.title,
@@ -223,7 +230,17 @@ export default function Tasks() {
   };
 
   const handleSave = () => {
-    if (!form.farm_id) return;
+    if (!form.farm_id) {
+      toast({ title: t('common.noFarmFirst'), variant: 'destructive' });
+      return;
+    }
+    const nextErrors: typeof errors = {};
+    if (!form.title.trim()) nextErrors.title = t('common.fieldRequired');
+    if (form.due_date && form.assigned_date && form.due_date < form.assigned_date) {
+      nextErrors.due_date = t('common.dueDateBeforeAssigned');
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
     dbStore.saveTask({ ...form, id: editing?.id });
     setDialogOpen(false);
     toast({ title: editing ? t('common.successUpdated') : t('common.successCreated') });
@@ -234,10 +251,21 @@ export default function Tasks() {
   };
 
   const doDelete = (id: string) => {
+    const snapshot = tasks.find((task) => task.id === id);
+    const linkedFinancials = dbStore.getFinancials().filter((f) => f.task_id === id);
     dbStore.deleteTask(id);
     setDeleteId(null);
-    toast({ title: t('common.successDeleted') });
+    if (snapshot) {
+      toastDeletedWithUndo(toast, t('common.successDeleted'), t('common.undo'), () => {
+        dbStore.restoreTask(snapshot, linkedFinancials);
+        toast({ title: t('common.restored') });
+      });
+    } else {
+      toast({ title: t('common.successDeleted') });
+    }
   };
+
+  const deletingTask = tasks.find((task) => task.id === deleteId);
 
   const statusLabel = (s: string) => {
     const map: Record<string, string> = { pending: t('tasks.statusPending'), in_progress: t('tasks.statusInProgress'), completed: t('tasks.statusCompleted'), cancelled: t('tasks.statusCancelled') };
@@ -245,6 +273,19 @@ export default function Tasks() {
   };
 
   const getPlotName = (id?: string | null) => id ? plots.find((p) => p.id === id)?.name || '—' : '—';
+
+  const TASK_STATUSES: Array<FarmTask['status']> = ['pending', 'in_progress', 'completed', 'cancelled'];
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  /** Move a task to a new status (Kanban drag-and-drop or card select). */
+  const moveTaskToStatus = (task: FarmTask, status: FarmTask['status']) => {
+    if (task.status === status) return;
+    dbStore.saveTask({
+      ...task,
+      status,
+      completed_date: status === 'completed' ? (task.completed_date || todayStr) : task.completed_date,
+    });
+  };
 
   const getWorkerWageBreakdown = (task: FarmTask) => {
     const workerIds = task.worker_ids?.length ? task.worker_ids : task.worker_id ? [task.worker_id] : [];
@@ -274,6 +315,9 @@ export default function Tasks() {
   useEffect(() => {
     setPage(1);
   }, [search, statusFilter, dueDateFilter]);
+
+  const filtersActive = !!search.trim() || statusFilter !== 'all' || !!dueDateFilter;
+  const clearFilters = () => { setSearch(''); setStatusFilter('all'); setDueDateFilter(''); };
 
   const cp = clampPage(page, filteredTasks.length);
   const paginatedTasks = filteredTasks.slice((cp - 1) * PAGE_SIZE, cp * PAGE_SIZE);
@@ -317,33 +361,139 @@ export default function Tasks() {
                   title={t('tasks.filterByDueDate')}
                 />
                 {dueDateFilter && (
-                  <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-full w-8"
+                  <Button type="button" variant="ghost" size="icon" aria-label={t('financials.clearFilters')} className="absolute right-0 top-0 h-full w-8"
                     onClick={() => setDueDateFilter('')}>
                     <X className="h-4 w-4 text-slate-400" />
                   </Button>
                 )}
               </div>
             </div>
-            <div className="flex justify-end px-4 pt-3">
-              <ViewToggle mode={viewMode} onChange={setViewMode} />
+            <div className="flex items-center justify-end gap-2 px-4 pt-3">
+              {filtersActive && (
+                <Button variant="outline" size="sm" onClick={clearFilters}><Filter className="h-4 w-4 mr-1" />{t('financials.clearFilters')}</Button>
+              )}
+              <ViewToggle mode={viewMode} onChange={setViewMode} showBoard />
             </div>
-            {viewMode === 'grid' ? (
+            {viewMode === 'board' ? (
+              <div className="hidden px-4 pb-4 md:block">
+                <div className="flex gap-4 overflow-x-auto pb-2">
+                  {TASK_STATUSES.map((status) => {
+                    const columnTasks = filteredTasks.filter((task) => task.status === status);
+                    return (
+                      <div
+                        key={status}
+                        className={`flex min-w-[270px] flex-1 flex-col rounded-xl border bg-slate-50 dark:bg-slate-900/40 ${dragOverStatus === status ? 'border-emerald-500 ring-2 ring-emerald-200' : 'border-slate-200 dark:border-slate-800'}`}
+                        onDragOver={(e) => { e.preventDefault(); setDragOverStatus(status); }}
+                        onDragLeave={() => setDragOverStatus((cur) => (cur === status ? null : cur))}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDragOverStatus(null);
+                          const id = e.dataTransfer.getData('text/plain') || draggedTaskId;
+                          const task = tasks.find((t) => t.id === id);
+                          if (task) moveTaskToStatus(task, status);
+                          setDraggedTaskId(null);
+                        }}
+                      >
+                        <div className="flex items-center justify-between px-3 py-2.5">
+                          <span className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                            <span className={`h-2.5 w-2.5 rounded-full ${status === 'pending' ? 'bg-slate-400' : status === 'in_progress' ? 'bg-blue-500' : status === 'completed' ? 'bg-emerald-500' : 'bg-red-400'}`} />
+                            {statusLabel(status)}
+                          </span>
+                          <Badge variant="secondary">{columnTasks.length}</Badge>
+                        </div>
+                        <div className="flex flex-col gap-2 px-2 pb-2">
+                          {columnTasks.length === 0 ? (
+                            <p className="rounded-lg border border-dashed border-slate-300 px-3 py-6 text-center text-xs text-slate-400">{t('common.noData')}</p>
+                          ) : columnTasks.map((task) => {
+                            const breakdown = getWorkerWageBreakdown(task);
+                            const netPay = Math.max(0, (task.wage_amount ?? 0) - (task.advance_amount ?? 0));
+                            const overdue = (task.status === 'pending' || task.status === 'in_progress') && !!task.due_date && task.due_date < todayStr;
+                            return (
+                              <Card
+                                key={task.id}
+                                className="cursor-grab shadow-sm active:cursor-grabbing"
+                                draggable
+                                onDragStart={(e) => {
+                                  setDraggedTaskId(task.id);
+                                  e.dataTransfer.setData('text/plain', task.id);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                }}
+                                onDragEnd={() => { setDraggedTaskId(null); setDragOverStatus(null); }}
+                              >
+                                <CardContent className="space-y-2 p-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <p className="whitespace-normal break-words text-sm font-semibold leading-snug text-slate-800 dark:text-slate-100">{task.title}</p>
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(task)}><Pencil className="h-4 w-4" /></Button>
+                                      <AlertDialog>
+                                        <AlertDialogTrigger asChild>
+                                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(task.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent>
+                                          <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingTask ? <> «{deletingTask.title}» — {formatFCFA(deletingTask.wage_amount ?? 0)}.</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
+                                          <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
+                                        </AlertDialogContent>
+                                      </AlertDialog>
+                                    </div>
+                                  </div>
+                                  <p className="text-xs text-slate-500">
+                                    {breakdown.length > 0 ? breakdown.map((w) => w.name).join(', ') : '—'}
+                                    {task.plot_id ? ` • ${getPlotName(task.plot_id)}` : ''}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                    {task.due_date && (
+                                      <Badge variant="outline" className={overdue ? 'border-red-300 bg-red-50 text-red-700' : ''}>
+                                        {t('tasks.dueDate')}: {task.due_date}
+                                      </Badge>
+                                    )}
+                                    {task.wage_paid ? (
+                                      <Badge className="bg-emerald-100 text-emerald-800">{t('tasks.paid')}</Badge>
+                                    ) : netPay > 0 ? (
+                                      <Badge className="bg-amber-100 text-amber-800">{t('tasks.netToPay')}: {formatFCFA(netPay)}</Badge>
+                                    ) : null}
+                                  </div>
+                                  <Select value={task.status} onValueChange={(v) => moveTaskToStatus(task, v as FarmTask['status'])}>
+                                    <SelectTrigger className="h-8 w-full text-xs" aria-label={t('tasks.status')}><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                      {TASK_STATUSES.map((s) => (
+                                        <SelectItem key={s} value={s}>{statusLabel(s)}</SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </CardContent>
+                              </Card>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : viewMode === 'grid' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 px-4">
                 {paginatedTasks.length === 0 ? (
-                  <p className="col-span-full py-6 text-center text-slate-500">{t('common.noData')}</p>
+                  <p className="col-span-full flex flex-col items-center gap-3 py-6 text-center text-slate-500">
+                    <span>{t('common.noData')}</span>
+                    {filtersActive ? (
+                      <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button>
+                    ) : (
+                      <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('tasks.addTask')}</Button>
+                    )}
+                  </p>
                 ) : paginatedTasks.map((task) => (
                   <Card key={task.id} className="py-3">
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{task.title}</p>
                         <div className="flex items-center gap-1 shrink-0">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(task)}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={() => openEdit(task)}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => setDeleteId(task.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={() => setDeleteId(task.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingTask ? <> «{deletingTask.title}» — {formatFCFA(deletingTask.wage_amount ?? 0)}.</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -394,7 +544,7 @@ export default function Tasks() {
               </TableHeader>
               <TableBody>
                 {paginatedTasks.length === 0 ? (
-                  <TableRow><TableCell colSpan={10} className="text-center py-8 text-slate-500">{t('common.noData')}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={10} className="text-center py-8 text-slate-500"><span className="flex flex-col items-center gap-3"><span>{t('common.noData')}</span>{filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('tasks.addTask')}</Button>}</span></TableCell></TableRow>
                 ) : paginatedTasks.map((task) => {
                   const batches = getAdvanceBatches(task);
                   const isExpanded = expandedTaskId === task.id;
@@ -429,13 +579,13 @@ export default function Tasks() {
                         <TableCell>{formatFCFA(task.advance_amount ?? 0)}</TableCell>
                         <TableCell><Badge className={task.wage_paid ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}>{task.wage_paid ? t('tasks.paid') : t('tasks.unpaid')}</Badge></TableCell>
                         <TableCell className="text-right space-x-2">
-                          <Button variant="ghost" size="icon" onClick={(e) => { e.stopPropagation(); openEdit(task); }}><Pencil className="h-4 w-4" /></Button>
+                          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.edit')} onClick={(e) => { e.stopPropagation(); openEdit(task); }}><Pencil className="h-4 w-4" /></Button>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={(e) => { e.stopPropagation(); setDeleteId(task.id); }}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                              <Button variant="ghost" size="icon" className="h-11 w-11" aria-label={t('common.delete')} onClick={(e) => { e.stopPropagation(); setDeleteId(task.id); }}><Trash2 className="h-4 w-4 text-red-500" /></Button>
                             </AlertDialogTrigger>
                             <AlertDialogContent>
-                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}</AlertDialogDescription></AlertDialogHeader>
+                              <AlertDialogHeader><AlertDialogTitle>{t('common.confirm')}</AlertDialogTitle><AlertDialogDescription>{t('common.areYouSure')}{deletingTask ? <> «{deletingTask.title}» — {formatFCFA(deletingTask.wage_amount ?? 0)}.</> : null} {t('common.deleteUndoHint')}</AlertDialogDescription></AlertDialogHeader>
                               <AlertDialogFooter><AlertDialogCancel onClick={() => setDeleteId(null)}>{t('common.cancel')}</AlertDialogCancel><AlertDialogAction onClick={handleDelete}>{t('common.delete')}</AlertDialogAction></AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
@@ -486,7 +636,7 @@ export default function Tasks() {
                 const batches = getAdvanceBatches(task);
                 const isExpanded = expandedTaskId === task.id;
                 return (
-                  <MobileListItem key={task.id} onEdit={() => openEdit(task)} onDelete={() => doDelete(task.id)}>
+                  <MobileListItem key={task.id} onEdit={() => openEdit(task)} onDelete={() => doDelete(task.id)} deleteConfirmLabel={task.title}>
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{task.title}</p>
                       <Badge className={`shrink-0 ${statusColors[task.status] || ''}`}>{statusLabel(task.status)}</Badge>
@@ -554,8 +704,8 @@ export default function Tasks() {
                 );
               })}
             </MobileListContainer>
-            {paginatedTasks.length === 0 && <MobileEmptyState message={t('common.noData')} />}
-            <Pagination total={filteredTasks.length} page={cp} onPageChange={setPage} />
+            {paginatedTasks.length === 0 && <MobileEmptyState message={t('common.noData')} action={filtersActive ? <Button variant="outline" onClick={clearFilters}><Filter className="h-4 w-4 mr-2" />{t('financials.clearFilters')}</Button> : <Button onClick={openCreate} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="h-4 w-4 mr-2" />{t('tasks.addTask')}</Button>} />}
+            {viewMode !== 'board' && <Pagination total={filteredTasks.length} page={cp} onPageChange={setPage} />}
           </CardContent>
         </Card>
 
@@ -563,7 +713,7 @@ export default function Tasks() {
           <DialogContent className="max-w-2xl">
             <DialogHeader><DialogTitle>{editing ? t('tasks.editTask') : t('tasks.addTask')}</DialogTitle></DialogHeader>
             <div className="space-y-4">
-              <div><Label>{t('tasks.taskTitle')}</Label><Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
+              <div><Label htmlFor="task-title">{t('tasks.taskTitle')}</Label><Input id="task-title" value={form.title} onChange={(e) => { setForm({ ...form, title: e.target.value }); setErrors((p) => ({ ...p, title: undefined })); }} aria-invalid={!!errors.title} aria-describedby={errors.title ? 'task-title-error' : undefined} />{errors.title && <p id="task-title-error" role="alert" className="mt-1 text-xs text-red-600">{errors.title}</p>}</div>
               <div><Label>{t('tasks.description')}</Label><Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
               <div className="grid grid-cols-1 gap-4">
                 <div>
@@ -606,7 +756,7 @@ export default function Tasks() {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div><Label>{t('tasks.assignedDate')}</Label><Input type="date" value={form.assigned_date} onChange={(e) => setForm({ ...form, assigned_date: e.target.value })} /></div>
-                <div><Label>{t('tasks.dueDate')}</Label><Input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} /></div>
+                <div><Label htmlFor="task-due-date">{t('tasks.dueDate')}</Label><Input id="task-due-date" type="date" value={form.due_date} onChange={(e) => { setForm({ ...form, due_date: e.target.value }); setErrors((p) => ({ ...p, due_date: undefined })); }} aria-invalid={!!errors.due_date} aria-describedby={errors.due_date ? 'task-due-date-error' : undefined} />{errors.due_date && <p id="task-due-date-error" role="alert" className="mt-1 text-xs text-red-600">{errors.due_date}</p>}</div>
               </div>
               {form.worker_ids.length > 0 && (
                 <div>
@@ -621,16 +771,13 @@ export default function Tasks() {
                         <span className="text-sm text-slate-700">
                           {workers.find((w) => w.id === id)?.name || '—'}
                         </span>
-                        <Input
-                          type="number"
-                          min={0}
+                        <FormattedAmountInput
                           placeholder="Salaire"
-                          title={t('tasks.wageAmount')}
                           value={form.worker_wages[id] ?? 0}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             setForm((prev) => ({
                               ...prev,
-                              worker_wages: { ...prev.worker_wages, [id]: Number(e.target.value) },
+                              worker_wages: { ...prev.worker_wages, [id]: v },
                             }))
                           }
                           className="h-8"
@@ -677,7 +824,7 @@ export default function Tasks() {
                                   {t('tasks.advanceBatch')} #{bi + 1} · {batch.date || '—'} · {batchAmountSum(batch) > 0 ? formatFCFA(batchAmountSum(batch)) : t('tasks.noAdvances')}
                                 </span>
                                 {form.advance_batches.length > 1 && (
-                                  <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={() => removeAdvanceBatch(bi)}>
+                                  <Button type="button" variant="ghost" size="icon" aria-label={t('common.delete')} className="h-6 w-6" onClick={() => removeAdvanceBatch(bi)}>
                                     <X className="h-3.5 w-3.5 text-red-500" />
                                   </Button>
                                 )}
@@ -693,13 +840,10 @@ export default function Tasks() {
                               {form.worker_ids.map((wid) => (
                                 <div key={wid} className="grid grid-cols-[1fr_150px] items-center gap-2">
                                   <span className="text-sm text-slate-700">{workers.find((w) => w.id === wid)?.name || '—'}</span>
-                                  <Input
-                                    type="number"
-                                    min={0}
+                                  <FormattedAmountInput
                                     placeholder="Avance"
-                                    title={t('tasks.advance')}
                                     value={batch.amounts[wid] ?? 0}
-                                    onChange={(e) => updateAdvanceBatchAmount(bi, wid, Number(e.target.value))}
+                                    onChange={(v) => updateAdvanceBatchAmount(bi, wid, v)}
                                     className="h-8"
                                   />
                                 </div>
