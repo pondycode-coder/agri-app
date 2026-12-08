@@ -21,6 +21,8 @@ import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 
 const catLabels: Record<string, string> = {
   input: 'Intrants', pesticide: 'Phytosanitaire', tool: 'Outillage', equipment: 'Équipement', fuel: 'Carburant', packaging: 'Emballage',
@@ -40,6 +42,7 @@ export default function Inventory() {
   const [categoryFilter, setCategoryFilter] = useState<'all' | InventoryItem['category']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const refresh = () => {
@@ -63,6 +66,7 @@ export default function Inventory() {
   }, [search, categoryFilter]);
 
   const filtersActive = !!search.trim() || categoryFilter !== 'all';
+  const filtersCount = categoryFilter !== 'all' ? 1 : 0;
   const clearFilters = () => { setSearch(''); setCategoryFilter('all'); };
 
   const cp = clampPage(page, filteredItems.length);
@@ -131,7 +135,7 @@ export default function Inventory() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -141,6 +145,8 @@ export default function Inventory() {
                   className="pl-10"
                 />
               </div>
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
               <Select value={categoryFilter} onValueChange={(v) => setCategoryFilter(v as typeof categoryFilter)}>
                 <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -148,6 +154,7 @@ export default function Inventory() {
                   {Object.entries(catLabels).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
                 </SelectContent>
               </Select>
+              </div>
             </div>
             <div className="flex items-center justify-end gap-2 px-4 pt-3">
               {filtersActive && (

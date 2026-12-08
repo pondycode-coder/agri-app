@@ -20,6 +20,8 @@ import { useToast } from '@/hooks/use-toast';
 import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 
 const typeLabels: Record<string, string> = {
   customer: 'Client', supplier: 'Fournisseur', partner: 'Partenaire',
@@ -38,6 +40,7 @@ export default function Contacts() {
   const [typeFilter, setTypeFilter] = useState<'all' | Contact['type']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const refresh = () => setContacts(dbStore.getContacts());
@@ -58,6 +61,7 @@ export default function Contacts() {
   }, [search, typeFilter]);
 
   const filtersActive = !!search.trim() || typeFilter !== 'all';
+  const filtersCount = typeFilter !== 'all' ? 1 : 0;
   const clearFilters = () => { setSearch(''); setTypeFilter('all'); };
 
   const cp = clampPage(page, filteredContacts.length);
@@ -128,7 +132,7 @@ export default function Contacts() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -138,6 +142,8 @@ export default function Contacts() {
                   className="pl-10"
                 />
               </div>
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
               <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as typeof typeFilter)}>
                 <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -147,6 +153,7 @@ export default function Contacts() {
                   <SelectItem value="partner">{t('contacts.typePartner')}</SelectItem>
                 </SelectContent>
               </Select>
+              </div>
             </div>
             <div className="flex items-center justify-end gap-2 px-4 pt-3">
               {filtersActive && (

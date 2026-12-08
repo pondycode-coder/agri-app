@@ -23,6 +23,8 @@ import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 import { formatFCFA } from '@/types/database';
 
 const statusColors: Record<string, string> = {
@@ -58,6 +60,8 @@ export default function Tasks() {
   const [dueDateFilter, setDueDateFilter] = useState('');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [wagesOpen, setWagesOpen] = useState(false);
   const [fillingRemaining, setFillingRemaining] = useState(false);
 
   const refresh = () => {
@@ -317,6 +321,7 @@ export default function Tasks() {
   }, [search, statusFilter, dueDateFilter]);
 
   const filtersActive = !!search.trim() || statusFilter !== 'all' || !!dueDateFilter;
+  const filtersCount = (statusFilter !== 'all' ? 1 : 0) + (dueDateFilter ? 1 : 0);
   const clearFilters = () => { setSearch(''); setStatusFilter('all'); setDueDateFilter(''); };
 
   const cp = clampPage(page, filteredTasks.length);
@@ -332,7 +337,7 @@ export default function Tasks() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -342,6 +347,8 @@ export default function Tasks() {
                   className="pl-10"
                 />
               </div>
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
               <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
                 <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -366,6 +373,7 @@ export default function Tasks() {
                     <X className="h-4 w-4 text-slate-400" />
                   </Button>
                 )}
+              </div>
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 px-4 pt-3">
@@ -760,7 +768,19 @@ export default function Tasks() {
               </div>
               {form.worker_ids.length > 0 && (
                 <div>
-                  <Label>Salaires par ouvrier (F)</Label>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between py-1 md:hidden"
+                    onClick={() => setWagesOpen((o) => !o)}
+                    aria-expanded={wagesOpen}
+                  >
+                    <span className="text-sm font-medium">Salaires par ouvrier (F)</span>
+                    <ChevronDown className={`h-4 w-4 transition-transform ${wagesOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  <div className="hidden md:block">
+                    <Label>Salaires par ouvrier (F)</Label>
+                  </div>
+                  <div className={wagesOpen ? 'block' : 'hidden md:block'}>
                   <div className="grid gap-2 rounded-md border border-slate-200 bg-slate-50 p-3">
                     <div className="grid grid-cols-[1fr_150px] items-center gap-2 text-xs font-medium text-slate-500">
                       <span>Ouvrier</span>
@@ -867,6 +887,7 @@ export default function Tasks() {
                         <span>{formatFCFA(Math.max(0, totalWages - totalAdvances))}</span>
                       </div>
                     </div>
+                  </div>
                   </div>
                 </div>
               )}

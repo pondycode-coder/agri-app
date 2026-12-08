@@ -20,6 +20,8 @@ import { Receipt, Plus, Pencil, Trash2, TrendingUp, TrendingDown, Landmark, Wall
 import { useToast } from '@/hooks/use-toast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { downloadCsv } from '@/lib/csvExport';
@@ -49,6 +51,7 @@ export default function Financials() {
   const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const refresh = () => {
@@ -128,6 +131,7 @@ export default function Financials() {
     .reduce((s, task) => s + Math.max(0, (task.wage_amount ?? 0) - (task.advance_amount ?? 0)), 0);
 
   const filtersActive = !!search.trim() || typeFilter !== 'all' || categoryFilter !== 'all' || periodFilter !== 'all' || !!dateFrom || !!dateTo;
+  const filtersCount = (typeFilter !== 'all' ? 1 : 0) + (categoryFilter !== 'all' ? 1 : 0) + (periodFilter !== 'all' ? 1 : 0) + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0);
 
   const clearFilters = () => {
     setSearch('');
@@ -260,7 +264,7 @@ export default function Financials() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -270,6 +274,8 @@ export default function Financials() {
                   className="pl-10"
                 />
               </div>
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
               <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as typeof typeFilter)}>
                 <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -299,6 +305,7 @@ export default function Financials() {
               </Select>
               <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-40" title={t('financials.dateFrom')} />
               <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-40" title={t('financials.dateTo')} />
+              </div>
             </div>
             <div className="flex items-center justify-end gap-2 px-4 pt-3">
               {filtersActive && (

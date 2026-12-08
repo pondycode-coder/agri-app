@@ -24,6 +24,8 @@ import { useToast } from '@/hooks/use-toast';
 import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 
 const roleLabels: Record<string, string> = {
   field_worker: 'Ouvrier', agronomist: 'Agronome', machine_operator: 'Conducteur', supervisor: 'Chef d\'équipe',
@@ -47,6 +49,7 @@ export default function Workers() {
   const [roleFilter, setRoleFilter] = useState<'all' | Worker['role']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const refresh = () => {
@@ -176,6 +179,7 @@ export default function Workers() {
   }, [search, statusFilter, roleFilter]);
 
   const filtersActive = !!search.trim() || statusFilter !== 'all' || roleFilter !== 'all';
+  const filtersCount = (statusFilter !== 'all' ? 1 : 0) + (roleFilter !== 'all' ? 1 : 0);
   const clearFilters = () => { setSearch(''); setStatusFilter('all'); setRoleFilter('all'); };
 
   const cp = clampPage(page, filteredWorkers.length);
@@ -198,7 +202,7 @@ export default function Workers() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -208,7 +212,8 @@ export default function Workers() {
                   className="pl-10"
                 />
               </div>
-              <div className="flex gap-3">
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
                 <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
                   <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                   <SelectContent>

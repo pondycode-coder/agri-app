@@ -21,6 +21,8 @@ import { toastDeletedWithUndo } from '@/lib/deleteUndoToast';
 import { FormattedAmountInput } from '@/components/FormattedAmountInput';
 import { Pagination, PAGE_SIZE, clampPage } from '@/components/Pagination';
 import { ViewToggle, ListViewMode } from '@/components/ViewToggle';
+import { MobileFilterToggle } from '@/components/FilterToggle';
+import { mobileFiltersClass, STICKY_FILTER_BAR_CLASS } from '@/lib/filterBar';
 
 const statusColors: Record<string, string> = {
   planted: 'bg-blue-100 text-blue-800',
@@ -50,6 +52,7 @@ export default function CropCycles() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | CropCycle['status']>('all');
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<ListViewMode>('table');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [harvestDialog, setHarvestDialog] = useState<{ open: boolean; cycleId: string; cycleName: string }>({ open: false, cycleId: '', cycleName: '' });
   const [harvestForm, setHarvestForm] = useState({ harvest_date: todayIso(), quantity: 0, unit: 'bunch' as string, revenue_fcfa: 0, notes: '' });
 
@@ -119,6 +122,7 @@ export default function CropCycles() {
   }, [search, statusFilter]);
 
   const filtersActive = !!search.trim() || statusFilter !== 'all';
+  const filtersCount = statusFilter !== 'all' ? 1 : 0;
   const clearFilters = () => { setSearch(''); setStatusFilter('all'); };
 
   const cp = clampPage(page, sortedCrops.length);
@@ -242,7 +246,7 @@ export default function CropCycles() {
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-col sm:flex-row gap-3 p-4 border-b">
+            <div className={`${STICKY_FILTER_BAR_CLASS} flex flex-col gap-3 p-4 sm:flex-row`}>
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -252,6 +256,8 @@ export default function CropCycles() {
                   className="pl-10"
                 />
               </div>
+              <MobileFilterToggle open={filtersOpen} count={filtersCount} label={t('common.filters')} onToggle={() => setFiltersOpen((o) => !o)} />
+              <div className={mobileFiltersClass(filtersOpen)}>
               <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
                 <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -263,6 +269,7 @@ export default function CropCycles() {
                   <SelectItem value="failed">{t('crops.statusFailed')}</SelectItem>
                 </SelectContent>
               </Select>
+              </div>
             </div>
             <div className="flex items-center justify-end gap-2 px-4 pt-3">
               {filtersActive && (

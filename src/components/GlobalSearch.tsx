@@ -23,7 +23,7 @@ const normalize = (s: string) =>
  * crop cycle, worker, task, contact, inventory item or financial record by
  * name/keyword and jump to its module.
  */
-export function GlobalSearch() {
+export function GlobalSearch({ variant = 'sidebar' }: { variant?: 'sidebar' | 'icon' }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -114,6 +114,16 @@ export function GlobalSearch() {
 
   return (
     <>
+      {variant === 'icon' ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label={t('common.globalSearch')}
+          className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800"
+        >
+          <Search className="h-5 w-5" />
+        </button>
+      ) : (
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -126,6 +136,7 @@ export function GlobalSearch() {
           Ctrl+K
         </kbd>
       </button>
+      )}
 
       <Dialog
         open={open}

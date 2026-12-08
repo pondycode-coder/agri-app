@@ -60,6 +60,7 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
   const [busy, setBusy] = useState(false);
   const [createForm, setCreateForm] = useState({ name: '', location: '', size_in_hectares: '1', description: '' });
   const [joinId, setJoinId] = useState('');
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [density, setDensity] = useState<'comfortable' | 'compact'>(
     () => (localStorage.getItem('agri_table_density') === 'compact' ? 'compact' : 'comfortable'),
   );
@@ -72,8 +73,10 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
   const activeFarm = farms.find((f) => f.id === activeFarmId) || null;
 
   // Wire online/offline listeners so slow-connection sync resumes automatically.
+  const [, setSyncTick] = useState(0);
   useEffect(() => {
     dbStore.bindNetworkEvents();
+    return dbStore.subscribe(() => setSyncTick((x) => x + 1));
   }, []);
 
   const navItems: Array<{ path: string; label: string; icon: LucideIcon; resource: Resource | 'saas-admin' }> = [
@@ -115,10 +118,35 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
     { path: '/dashboard', icon: LayoutDashboard, label: 'Accueil', resource: 'dashboard' as const },
     { path: '/dashboard/tasks', icon: CheckSquare, label: 'Tâches', resource: 'tasks' as const },
     { path: '/dashboard/financials', icon: Receipt, label: 'Finances', resource: 'financials' as const },
-    { path: '/dashboard/workers', icon: Users, label: 'Ouvriers', resource: 'workers' as const },
+    { path: '/dashboard/profile', icon: UserCircle, label: t('layout.sidebar.profile'), resource: 'profile' as const },
   ].filter((item) =>
     item.resource === 'dashboard' ? true : hasPermission(currentRole, 'view', item.resource as Resource),
   );
+
+  const quickCreateItems = [
+    { path: '/dashboard/tasks', icon: CheckSquare, label: t('tasks.addTask') },
+    { path: '/dashboard/financials', icon: Receipt, label: t('financials.addRecord') },
+    { path: '/dashboard/workers', icon: Users, label: t('workers.addWorker') },
+  ];
+
+  const renderMobileNavItem = (item: (typeof mobileNavItems)[number]) => {
+    const Icon = item.icon;
+    const isActive = location.pathname === item.path;
+    return (
+      <Link
+        key={item.path}
+        to={item.path}
+        onClick={() => setMobileMenuOpen(false)}
+        className={`flex min-h-[44px] flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium leading-none ${
+          isActive ? 'text-emerald-600' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+        }`}
+      >
+        <Icon className={`h-5 w-5 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
+        <span className="max-w-full truncate px-0.5">{item.label}</span>
+        <span className={`h-1 w-1 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-transparent'}`} aria-hidden="true" />
+      </Link>
+    );
+  };
 
   const handleCreateFarm = async () => {
     if (!createForm.name.trim()) {
@@ -180,13 +208,23 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
             F
           </span>
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-        >
-          {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-        </Button>
+        <div className="flex items-center gap-1">
+          {dbStore.isRemoteActive() && (
+            <span
+              aria-hidden="true"
+              className={`h-2.5 w-2.5 rounded-full ${dbStore.lastSyncError ? 'bg-red-500' : !dbStore.isOnline ? 'bg-amber-500' : dbStore.isSyncing ? 'animate-pulse bg-blue-500' : 'bg-emerald-500'}`}
+            />
+          )}
+          <GlobalSearch variant="icon" />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-11 w-11"
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          >
+            {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+          </Button>
+        </div>
       </div>
 
       {/* Mobile drawer backdrop */}
@@ -403,32 +441,40 @@ export const MainLayout = ({ children }: { children: React.ReactNode }) => {
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_12px_rgba(0,0,0,0.06)]">
         <div className="grid grid-cols-5 max-w-lg mx-auto">
-          {mobileNavItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = location.pathname === item.path;
-            return (
-              <Link
-                key={item.path}
-                to={item.path}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium leading-none ${
-                  isActive ? 'text-emerald-600' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                }`}
-              >
-                <Icon className={`h-5 w-5 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
-                {item.label}
-              </Link>
-            );
-          })}
+          {mobileNavItems.slice(0, 2).map(renderMobileNavItem)}
           <button
             type="button"
-            onClick={signOut}
-            className="flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium leading-none text-slate-500 hover:text-red-600 focus:outline-none"
+            aria-label={t('common.create')}
+            aria-expanded={quickCreateOpen}
+            onClick={() => setQuickCreateOpen((o) => !o)}
+            className="flex flex-col items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
-            <LogOut className="h-5 w-5 text-slate-400" />
-            {t('layout.header.signOut')}
+            <span className={`flex h-11 w-11 -translate-y-2 items-center justify-center rounded-full text-white shadow-lg shadow-emerald-600/30 transition-transform active:scale-95 ${quickCreateOpen ? 'rotate-45 bg-emerald-700' : 'bg-emerald-600'}`}>
+              <Plus className="h-6 w-6" />
+            </span>
           </button>
+          {mobileNavItems.slice(2).map(renderMobileNavItem)}
         </div>
+        {quickCreateOpen && (
+          <>
+            <div className="fixed inset-0 z-40 bg-black/30" onClick={() => setQuickCreateOpen(false)} aria-hidden="true" />
+            <div className="fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-50 flex justify-center px-4">
+              <div className="w-full max-w-xs space-y-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                {quickCreateItems.map((item) => (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => setQuickCreateOpen(false)}
+                    className="flex min-h-[44px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 active:bg-slate-100 dark:text-slate-200 dark:active:bg-slate-800"
+                  >
+                    <item.icon className="h-5 w-5 text-emerald-600" />
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
       </nav>
 
       {/* Create Farm Dialog */}
