@@ -265,7 +265,7 @@ export default function Financials() {
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">{rec.description || '—'}</p>
+                          <p className="text-sm font-semibold leading-snug text-slate-800 whitespace-normal break-words dark:text-slate-200">{rec.description || '—'}</p>
                           {rec.crop_cycle_id && (
                             <Badge variant="secondary" className="mt-1 whitespace-nowrap">
                               <Sprout className="h-3 w-3 mr-1" />{t('financials.linkedHarvest')}
@@ -321,14 +321,16 @@ export default function Financials() {
                   <TableRow key={rec.id}>
                     <TableCell>{rec.date}</TableCell>
                     <TableCell><Badge className={rec.type === 'income' ? 'bg-emerald-100 text-emerald-800' : rec.type === 'investment' ? 'bg-indigo-100 text-indigo-800' : 'bg-rose-100 text-rose-800'}>{rec.type === 'income' ? t('financials.income') : rec.type === 'investment' ? t('financials.investment') : t('financials.expense')}</Badge></TableCell>
-                    <TableCell className="max-w-[200px] truncate flex items-center gap-2">
-                      {rec.description}
-                      {rec.crop_cycle_id && (
-                        <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
-                          <Sprout className="h-3 w-3 mr-1" />
-                          {t('financials.linkedHarvest')}
-                        </Badge>
-                      )}
+                    <TableCell className="max-w-[240px] whitespace-normal">
+                      <div className="flex items-center gap-2">
+                        <span className="leading-snug whitespace-normal break-words">{rec.description}</span>
+                        {rec.crop_cycle_id && (
+                          <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                            <Sprout className="h-3 w-3 mr-1" />
+                            {t('financials.linkedHarvest')}
+                          </Badge>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell><Badge variant="secondary">{rec.category}</Badge></TableCell>
                     <TableCell className={rec.type === 'expense' ? 'text-rose-700 font-semibold' : rec.type === 'investment' ? 'text-indigo-700 font-semibold' : 'text-emerald-700 font-semibold'}>
@@ -357,8 +359,8 @@ export default function Financials() {
               {paginatedRecords.map((rec) => (
                 <MobileListItem key={rec.id} onEdit={() => openEdit(rec)} onDelete={() => doDelete(rec.id)}>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <p className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">{rec.description || '—'}</p>
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <p className="min-w-0 text-sm font-semibold leading-snug text-slate-800 whitespace-normal break-words dark:text-slate-200">{rec.description || '—'}</p>
                       {rec.crop_cycle_id && (
                         <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
                           <Sprout className="h-3 w-3 mr-1" />
